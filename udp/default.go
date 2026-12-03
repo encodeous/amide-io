@@ -5,6 +5,7 @@
  * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
  */
 
-package conn
+package udp
 
-func NewDefaultBind() Bind { return NewStdNetBind() }
+// NewSocket returns a Socket for this platform.
+func NewSocket() Socket { return newSocket() }

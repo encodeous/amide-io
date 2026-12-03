@@ -5,8 +5,8 @@
  * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
  */
 
-package conn
+package udp
 
-func (s *StdNetBind) SetMark(mark uint32) error {
+func (s *socket) SetMark(mark uint32) error {
 	return nil
 }

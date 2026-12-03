@@ -5,7 +5,7 @@
  * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
  */
 
-package conn
+package udp
 
 import (
 	"net/netip"
@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func (e *StdNetEndpoint) SrcIP() netip.Addr {
+func (e *Addr) SrcIP() netip.Addr {
 	switch len(e.src) {
 	case unix.CmsgSpace(unix.SizeofInet4Pktinfo):
 		info := (*unix.Inet4Pktinfo)(unsafe.Pointer(&e.src[unix.CmsgLen(0)]))
@@ -29,7 +29,7 @@ func (e *StdNetEndpoint) SrcIP() netip.Addr {
 	return netip.Addr{}
 }
 
-func (e *StdNetEndpoint) SrcIfidx() int32 {
+func (e *Addr) SrcIfidx() int32 {
 	switch len(e.src) {
 	case unix.CmsgSpace(unix.SizeofInet4Pktinfo):
 		info := (*unix.Inet4Pktinfo)(unsafe.Pointer(&e.src[unix.CmsgLen(0)]))
@@ -41,13 +41,13 @@ func (e *StdNetEndpoint) SrcIfidx() int32 {
 	return 0
 }
 
-func (e *StdNetEndpoint) SrcToString() string {
+func (e *Addr) SrcToString() string {
 	return e.SrcIP().String()
 }
 
 // getSrcFromControl parses the control for PKTINFO and if found updates ep with
 // the source information found.
-func getSrcFromControl(control []byte, ep *StdNetEndpoint) {
+func getSrcFromControl(control []byte, ep *Addr) {
 	ep.ClearSrc()
 
 	var (
@@ -97,7 +97,7 @@ func getSrcFromControl(control []byte, ep *StdNetEndpoint) {
 // setSrcControl sets an IP{V6}_PKTINFO in control based on the source address
 // and source ifindex found in ep. control's len will be set to 0 in the event
 // that ep is a default value.
-func setSrcControl(control *[]byte, ep *StdNetEndpoint) {
+func setSrcControl(control *[]byte, ep *Addr) {
 	if cap(*control) < len(ep.src) {
 		return
 	}

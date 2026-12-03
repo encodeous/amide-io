@@ -10,7 +10,7 @@ appliances, such as VPNs.
 ## Packages
 
 ```
-conn     batched UDP sockets with segmentation and receive offloads (GSO/GRO)
+udp      fast UDP sockets with segmentation and receive offloads (GSO/GRO)
 tun      cross-platform TUN devices
 mem      application-managed memory and allocator
 route    system routes and interface addresses (planned)
@@ -54,13 +54,13 @@ for _, b := range bufs[:n] {
 Send and receive UDP:
 
 ```go
-bind := conn.NewStdNetBind()
-fns, _, _ := bind.Open(51820)
-peer, _ := bind.ParseEndpoint("192.0.2.1:51820")
+sock := udp.NewSocket()
+fns, _, _ := sock.Open(51820)
+peer, _ := sock.ParseEndpoint("192.0.2.1:51820")
 
-bind.Send(bufs[:n], peer) // the buffers stay yours
+sock.Send(bufs[:n], peer) // the buffers stay yours
 
-eps := make([]conn.Endpoint, bind.BatchSize())
+eps := make([]udp.Endpoint, sock.BatchSize())
 n, _ = fns[0](c, bufs, eps)
 dev.Write(bufs[:n]) // forward them to the TUN device
 for _, b := range bufs[:n] {
@@ -102,4 +102,4 @@ allocate on one goroutine, free elsewhere  7.9 ns    14.6 ns
 
 ## Credits
 
-`tun` and `conn` are based on [wireguard-go](https://git.zx2c4.com/wireguard-go) (MIT).
+`tun` and `udp` are based on [wireguard-go](https://git.zx2c4.com/wireguard-go) (MIT).

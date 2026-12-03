@@ -1,4 +1,4 @@
-package conn
+package udp
 
 import (
 	"encoding/binary"
@@ -28,18 +28,18 @@ func newPool(t *testing.T) *mem.Pool {
 }
 
 func TestStdNetBindReceiveFuncAfterClose(t *testing.T) {
-	bind := NewStdNetBind().(*StdNetBind)
-	fns, _, err := bind.Open(0)
+	sock := newSocket().(*socket)
+	fns, _, err := sock.Open(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bind.Close()
+	sock.Close()
 	c := newPool(t).NewCache(4)
 	defer c.Release()
-	bufs := make([]mem.Buf, bind.BatchSize())
-	eps := make([]Endpoint, bind.BatchSize())
+	bufs := make([]mem.Buf, sock.BatchSize())
+	eps := make([]Endpoint, sock.BatchSize())
 	for _, fn := range fns {
-		// The ReceiveFuncs must not access conn-related fields on StdNetBind
+		// The ReceiveFuncs must not access conn-related fields on socket
 		// unguarded. Close() nils the conn-related fields resulting in a panic
 		// if they violate the mutex.
 		fn(c, bufs, eps)
@@ -117,7 +117,7 @@ func Test_coalesceMessages(t *testing.T) {
 				msgs[i].Buffers = make([][]byte, 1, udpSegmentMaxDatagrams)
 				msgs[i].OOB = make([]byte, 0, 2)
 			}
-			got := coalesceMessages(addr, &StdNetEndpoint{AddrPort: addr.AddrPort()}, tt.buffs, msgs, mockSetGSOSize)
+			got := coalesceMessages(addr, &Addr{AddrPort: addr.AddrPort()}, tt.buffs, msgs, mockSetGSOSize)
 			if got != len(tt.wantLens) {
 				t.Fatalf("got len %d want: %d", got, len(tt.wantLens))
 			}
@@ -193,19 +193,19 @@ func Test_splitCoalesced(t *testing.T) {
 	}
 }
 
-// A batch sent to the bind's own port comes back intact, whether or not the
+// A batch sent to the sock's own port comes back intact, whether or not the
 // kernel coalesces it, and every buffer returns to the pool.
 func TestStdNetBindLoopback(t *testing.T) {
 	p := newPool(t)
 	c := p.NewCache(16)
 	defer c.Release()
-	bind := NewStdNetBind()
-	fns, port, err := bind.Open(0)
+	sock := newSocket()
+	fns, port, err := sock.Open(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer bind.Close()
-	ep, err := bind.ParseEndpoint(net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
+	defer sock.Close()
+	ep, err := sock.ParseEndpoint(net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,18 +220,18 @@ func TestStdNetBindLoopback(t *testing.T) {
 		}
 		out[i].SetLen(size)
 	}
-	if err := bind.Send(out, ep); err != nil {
+	if err := sock.Send(out, ep); err != nil {
 		t.Fatal(err)
 	}
 	for i := range out {
 		c.Put(out[i])
 	}
 
-	bufs := make([]mem.Buf, bind.BatchSize())
-	eps := make([]Endpoint, bind.BatchSize())
+	bufs := make([]mem.Buf, sock.BatchSize())
+	eps := make([]Endpoint, sock.BatchSize())
 	got, reads := 0, 0
 	defer func() {
-		sb := bind.(*StdNetBind)
+		sb := sock.(*socket)
 		t.Logf("%d datagrams in %d reads, tx offload %v, rx offload %v", got, reads, sb.ipv4TxOffload, sb.ipv4RxOffload)
 	}()
 	for got < count {

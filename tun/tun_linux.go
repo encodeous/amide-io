@@ -18,9 +18,9 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/encodeous/amide-io/conn"
 	"github.com/encodeous/amide-io/mem"
 	"github.com/encodeous/amide-io/rwcancel"
+	"github.com/encodeous/amide-io/udp"
 	"golang.org/x/sys/unix"
 )
 
@@ -635,7 +635,7 @@ func (tun *NativeTun) initFromFlags(name string) error {
 				return
 			}
 			tun.vnetHdr = true
-			tun.batchSize = conn.IdealBatchSize
+			tun.batchSize = udp.IdealBatchSize
 			// tunUDPOffloads were added in Linux v6.2. We do not return an
 			// error if they are unsupported at runtime.
 			tun.udpGSO = unix.IoctlSetInt(int(fd), unix.TUNSETOFFLOAD, tunTCPOffloads|tunUDPOffloads) == nil
@@ -691,10 +691,10 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 		statusListenersShutdown: make(chan struct{}),
 		tcpGROTable:             newTCPGROTable(),
 		udpGROTable:             newUDPGROTable(),
-		toWrite:                 make([]int, 0, conn.IdealBatchSize),
-		writeSlices:             make([][]byte, 0, conn.IdealBatchSize),
-		readSlices:              make([][]byte, conn.IdealBatchSize),
-		readSizes:               make([]int, conn.IdealBatchSize),
+		toWrite:                 make([]int, 0, udp.IdealBatchSize),
+		writeSlices:             make([][]byte, 0, udp.IdealBatchSize),
+		readSlices:              make([][]byte, udp.IdealBatchSize),
+		readSizes:               make([]int, udp.IdealBatchSize),
 	}
 
 	name, err := tun.Name()
@@ -750,10 +750,10 @@ func CreateUnmonitoredTUNFromFD(fd int) (Device, string, error) {
 		errors:      make(chan error, 5),
 		tcpGROTable: newTCPGROTable(),
 		udpGROTable: newUDPGROTable(),
-		toWrite:     make([]int, 0, conn.IdealBatchSize),
-		writeSlices: make([][]byte, 0, conn.IdealBatchSize),
-		readSlices:  make([][]byte, conn.IdealBatchSize),
-		readSizes:   make([]int, conn.IdealBatchSize),
+		toWrite:     make([]int, 0, udp.IdealBatchSize),
+		writeSlices: make([][]byte, 0, udp.IdealBatchSize),
+		readSlices:  make([][]byte, udp.IdealBatchSize),
+		readSizes:   make([]int, udp.IdealBatchSize),
 	}
 	name, err := tun.Name()
 	if err != nil {

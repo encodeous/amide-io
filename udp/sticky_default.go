@@ -5,19 +5,19 @@
  * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
  */
 
-package conn
+package udp
 
 import "net/netip"
 
-func (e *StdNetEndpoint) SrcIP() netip.Addr {
+func (e *Addr) SrcIP() netip.Addr {
 	return netip.Addr{}
 }
 
-func (e *StdNetEndpoint) SrcIfidx() int32 {
+func (e *Addr) SrcIfidx() int32 {
 	return 0
 }
 
-func (e *StdNetEndpoint) SrcToString() string {
+func (e *Addr) SrcToString() string {
 	return ""
 }
 
@@ -27,12 +27,12 @@ func (e *StdNetEndpoint) SrcToString() string {
 
 // getSrcFromControl parses the control for PKTINFO and if found updates ep with
 // the source information found.
-func getSrcFromControl(control []byte, ep *StdNetEndpoint) {
+func getSrcFromControl(control []byte, ep *Addr) {
 }
 
 // setSrcControl parses the control for PKTINFO and if found updates ep with
 // the source information found.
-func setSrcControl(control *[]byte, ep *StdNetEndpoint) {
+func setSrcControl(control *[]byte, ep *Addr) {
 }
 
 // stickyControlSize returns the recommended buffer size for pooling sticky

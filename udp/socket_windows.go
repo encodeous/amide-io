@@ -3,7 +3,7 @@
  * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
  */
 
-package conn
+package udp
 
 import (
 	"encoding/binary"
@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/encodeous/amide-io/conn/winrio"
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/udp/winrio"
 )
 
 const (
@@ -28,7 +28,7 @@ const (
 )
 
 type ringPacket struct {
-	addr WinRingEndpoint
+	addr rioAddr
 	data [bytesPerPacket]byte
 }
 
@@ -63,7 +63,7 @@ func (rb *ringBuffer) Return(count uint32) {
 	rb.isFull = false
 }
 
-type afWinRingBind struct {
+type rioFamily struct {
 	sock      windows.Handle
 	rx, tx    ringBuffer
 	rq        winrio.Rq
@@ -71,33 +71,35 @@ type afWinRingBind struct {
 	blackhole bool
 }
 
-// WinRingBind uses Windows registered I/O for fast ring buffered networking.
-type WinRingBind struct {
-	v4, v6 afWinRingBind
+// rioSocket uses Windows registered I/O for fast ring buffered networking.
+type rioSocket struct {
+	v4, v6 rioFamily
 	mu     sync.RWMutex
 	isOpen atomic.Uint32 // 0, 1, or 2
 }
 
-func NewDefaultBind() Bind { return NewWinRingBind() }
+// NewSocket returns a Socket for this platform: on Windows, one using
+// Registered I/O (RIO).
+func NewSocket() Socket { return newRIOSocket() }
 
-func NewWinRingBind() Bind {
+func newRIOSocket() Socket {
 	if !winrio.Initialize() {
-		return NewStdNetBind()
+		return newSocket()
 	}
-	return new(WinRingBind)
+	return new(rioSocket)
 }
 
-type WinRingEndpoint struct {
+type rioAddr struct {
 	family uint16
 	data   [30]byte
 }
 
 var (
-	_ Bind     = (*WinRingBind)(nil)
-	_ Endpoint = (*WinRingEndpoint)(nil)
+	_ Socket   = (*rioSocket)(nil)
+	_ Endpoint = (*rioAddr)(nil)
 )
 
-func (*WinRingBind) ParseEndpoint(s string) (Endpoint, error) {
+func (*rioSocket) ParseEndpoint(s string) (Endpoint, error) {
 	host, port, err := net.SplitHostPort(s)
 	if err != nil {
 		return nil, err
@@ -122,17 +124,17 @@ func (*WinRingBind) ParseEndpoint(s string) (Endpoint, error) {
 		return nil, err
 	}
 	defer windows.FreeAddrInfoW(addrinfo)
-	if (addrinfo.Family != windows.AF_INET && addrinfo.Family != windows.AF_INET6) || addrinfo.Addrlen > unsafe.Sizeof(WinRingEndpoint{}) {
+	if (addrinfo.Family != windows.AF_INET && addrinfo.Family != windows.AF_INET6) || addrinfo.Addrlen > unsafe.Sizeof(rioAddr{}) {
 		return nil, windows.ERROR_INVALID_ADDRESS
 	}
-	var dst [unsafe.Sizeof(WinRingEndpoint{})]byte
+	var dst [unsafe.Sizeof(rioAddr{})]byte
 	copy(dst[:], unsafe.Slice((*byte)(unsafe.Pointer(addrinfo.Addr)), addrinfo.Addrlen))
-	return (*WinRingEndpoint)(unsafe.Pointer(&dst[0])), nil
+	return (*rioAddr)(unsafe.Pointer(&dst[0])), nil
 }
 
-func (*WinRingEndpoint) ClearSrc() {}
+func (*rioAddr) ClearSrc() {}
 
-func (e *WinRingEndpoint) DstIP() netip.Addr {
+func (e *rioAddr) DstIP() netip.Addr {
 	switch e.family {
 	case windows.AF_INET:
 		return netip.AddrFrom4(*(*[4]byte)(e.data[2:6]))
@@ -142,11 +144,11 @@ func (e *WinRingEndpoint) DstIP() netip.Addr {
 	return netip.Addr{}
 }
 
-func (e *WinRingEndpoint) SrcIP() netip.Addr {
+func (e *rioAddr) SrcIP() netip.Addr {
 	return netip.Addr{} // not supported
 }
 
-func (e *WinRingEndpoint) DstToBytes() []byte {
+func (e *rioAddr) DstToBytes() []byte {
 	switch e.family {
 	case windows.AF_INET:
 		b := make([]byte, 0, 6)
@@ -162,7 +164,7 @@ func (e *WinRingEndpoint) DstToBytes() []byte {
 	return nil
 }
 
-func (e *WinRingEndpoint) DstToString() string {
+func (e *rioAddr) DstToString() string {
 	switch e.family {
 	case windows.AF_INET:
 		return netip.AddrPortFrom(netip.AddrFrom4(*(*[4]byte)(e.data[2:6])), binary.BigEndian.Uint16(e.data[0:2])).String()
@@ -176,7 +178,7 @@ func (e *WinRingEndpoint) DstToString() string {
 	return ""
 }
 
-func (e *WinRingEndpoint) SrcToString() string {
+func (e *rioAddr) SrcToString() string {
 	return ""
 }
 
@@ -202,20 +204,20 @@ func (ring *ringBuffer) CloseAndZero() {
 	ring.isFull = false
 }
 
-func (bind *afWinRingBind) CloseAndZero() {
-	bind.rx.CloseAndZero()
-	bind.tx.CloseAndZero()
-	if bind.sock != 0 {
-		windows.CloseHandle(bind.sock)
-		bind.sock = 0
+func (rs *rioFamily) CloseAndZero() {
+	rs.rx.CloseAndZero()
+	rs.tx.CloseAndZero()
+	if rs.sock != 0 {
+		windows.CloseHandle(rs.sock)
+		rs.sock = 0
 	}
-	bind.blackhole = false
+	rs.blackhole = false
 }
 
-func (bind *WinRingBind) closeAndZero() {
-	bind.isOpen.Store(0)
-	bind.v4.CloseAndZero()
-	bind.v6.CloseAndZero()
+func (rs *rioSocket) closeAndZero() {
+	rs.isOpen.Store(0)
+	rs.v4.CloseAndZero()
+	rs.v6.CloseAndZero()
 }
 
 func (ring *ringBuffer) Open() error {
@@ -240,125 +242,125 @@ func (ring *ringBuffer) Open() error {
 	return nil
 }
 
-func (bind *afWinRingBind) Open(family int32, sa windows.Sockaddr) (windows.Sockaddr, error) {
+func (rs *rioFamily) Open(family int32, sa windows.Sockaddr) (windows.Sockaddr, error) {
 	var err error
-	bind.sock, err = winrio.Socket(family, windows.SOCK_DGRAM, windows.IPPROTO_UDP)
+	rs.sock, err = winrio.Socket(family, windows.SOCK_DGRAM, windows.IPPROTO_UDP)
 	if err != nil {
 		return nil, err
 	}
-	err = bind.rx.Open()
+	err = rs.rx.Open()
 	if err != nil {
 		return nil, err
 	}
-	err = bind.tx.Open()
+	err = rs.tx.Open()
 	if err != nil {
 		return nil, err
 	}
-	bind.rq, err = winrio.CreateRequestQueue(bind.sock, packetsPerRing, 1, packetsPerRing, 1, bind.rx.cq, bind.tx.cq, 0)
+	rs.rq, err = winrio.CreateRequestQueue(rs.sock, packetsPerRing, 1, packetsPerRing, 1, rs.rx.cq, rs.tx.cq, 0)
 	if err != nil {
 		return nil, err
 	}
-	err = windows.Bind(bind.sock, sa)
+	err = windows.Bind(rs.sock, sa)
 	if err != nil {
 		return nil, err
 	}
-	sa, err = windows.Getsockname(bind.sock)
+	sa, err = windows.Getsockname(rs.sock)
 	if err != nil {
 		return nil, err
 	}
 	return sa, nil
 }
 
-func (bind *WinRingBind) Open(port uint16) (recvFns []ReceiveFunc, selectedPort uint16, err error) {
-	bind.mu.Lock()
-	defer bind.mu.Unlock()
+func (rs *rioSocket) Open(port uint16) (recvFns []ReceiveFunc, selectedPort uint16, err error) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
 	defer func() {
 		if err != nil {
-			bind.closeAndZero()
+			rs.closeAndZero()
 		}
 	}()
-	if bind.isOpen.Load() != 0 {
-		return nil, 0, ErrBindAlreadyOpen
+	if rs.isOpen.Load() != 0 {
+		return nil, 0, ErrAlreadyOpen
 	}
 	var sa windows.Sockaddr
-	sa, err = bind.v4.Open(windows.AF_INET, &windows.SockaddrInet4{Port: int(port)})
+	sa, err = rs.v4.Open(windows.AF_INET, &windows.SockaddrInet4{Port: int(port)})
 	if err != nil {
 		return nil, 0, err
 	}
-	sa, err = bind.v6.Open(windows.AF_INET6, &windows.SockaddrInet6{Port: sa.(*windows.SockaddrInet4).Port})
+	sa, err = rs.v6.Open(windows.AF_INET6, &windows.SockaddrInet6{Port: sa.(*windows.SockaddrInet4).Port})
 	if err != nil {
 		return nil, 0, err
 	}
 	selectedPort = uint16(sa.(*windows.SockaddrInet6).Port)
 	for i := 0; i < packetsPerRing; i++ {
-		err = bind.v4.InsertReceiveRequest()
+		err = rs.v4.InsertReceiveRequest()
 		if err != nil {
 			return nil, 0, err
 		}
-		err = bind.v6.InsertReceiveRequest()
+		err = rs.v6.InsertReceiveRequest()
 		if err != nil {
 			return nil, 0, err
 		}
 	}
-	bind.isOpen.Store(1)
-	return []ReceiveFunc{bind.receiveIPv4, bind.receiveIPv6}, selectedPort, err
+	rs.isOpen.Store(1)
+	return []ReceiveFunc{rs.receiveIPv4, rs.receiveIPv6}, selectedPort, err
 }
 
-func (bind *WinRingBind) Close() error {
-	bind.mu.RLock()
-	if bind.isOpen.Load() != 1 {
-		bind.mu.RUnlock()
+func (rs *rioSocket) Close() error {
+	rs.mu.RLock()
+	if rs.isOpen.Load() != 1 {
+		rs.mu.RUnlock()
 		return nil
 	}
-	bind.isOpen.Store(2)
-	windows.PostQueuedCompletionStatus(bind.v4.rx.iocp, 0, 0, nil)
-	windows.PostQueuedCompletionStatus(bind.v4.tx.iocp, 0, 0, nil)
-	windows.PostQueuedCompletionStatus(bind.v6.rx.iocp, 0, 0, nil)
-	windows.PostQueuedCompletionStatus(bind.v6.tx.iocp, 0, 0, nil)
-	bind.mu.RUnlock()
-	bind.mu.Lock()
-	defer bind.mu.Unlock()
-	bind.closeAndZero()
+	rs.isOpen.Store(2)
+	windows.PostQueuedCompletionStatus(rs.v4.rx.iocp, 0, 0, nil)
+	windows.PostQueuedCompletionStatus(rs.v4.tx.iocp, 0, 0, nil)
+	windows.PostQueuedCompletionStatus(rs.v6.rx.iocp, 0, 0, nil)
+	windows.PostQueuedCompletionStatus(rs.v6.tx.iocp, 0, 0, nil)
+	rs.mu.RUnlock()
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.closeAndZero()
 	return nil
 }
 
-// TODO: When all Binds handle IdealBatchSize, remove this dynamic function and
+// TODO: When all Sockets handle IdealBatchSize, remove this dynamic function and
 // rename the IdealBatchSize constant to BatchSize.
-func (bind *WinRingBind) BatchSize() int {
+func (rs *rioSocket) BatchSize() int {
 	// TODO: implement batching in and out of the ring
 	return 1
 }
 
-func (bind *WinRingBind) SetMark(mark uint32) error {
+func (rs *rioSocket) SetMark(mark uint32) error {
 	return nil
 }
 
-func (bind *afWinRingBind) InsertReceiveRequest() error {
-	packet := bind.rx.Push()
+func (rs *rioFamily) InsertReceiveRequest() error {
+	packet := rs.rx.Push()
 	dataBuffer := &winrio.Buffer{
-		Id:     bind.rx.id,
-		Offset: uint32(uintptr(unsafe.Pointer(&packet.data[0])) - bind.rx.packets),
+		Id:     rs.rx.id,
+		Offset: uint32(uintptr(unsafe.Pointer(&packet.data[0])) - rs.rx.packets),
 		Length: uint32(len(packet.data)),
 	}
 	addressBuffer := &winrio.Buffer{
-		Id:     bind.rx.id,
-		Offset: uint32(uintptr(unsafe.Pointer(&packet.addr)) - bind.rx.packets),
+		Id:     rs.rx.id,
+		Offset: uint32(uintptr(unsafe.Pointer(&packet.addr)) - rs.rx.packets),
 		Length: uint32(unsafe.Sizeof(packet.addr)),
 	}
-	bind.mu.Lock()
-	defer bind.mu.Unlock()
-	return winrio.ReceiveEx(bind.rq, dataBuffer, 1, nil, addressBuffer, nil, nil, 0, uintptr(unsafe.Pointer(packet)))
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return winrio.ReceiveEx(rs.rq, dataBuffer, 1, nil, addressBuffer, nil, nil, 0, uintptr(unsafe.Pointer(packet)))
 }
 
 //go:linkname procyield runtime.procyield
 func procyield(cycles uint32)
 
-func (bind *afWinRingBind) Receive(buf []byte, isOpen *atomic.Uint32) (int, Endpoint, error) {
+func (rs *rioFamily) Receive(buf []byte, isOpen *atomic.Uint32) (int, Endpoint, error) {
 	if isOpen.Load() != 1 {
 		return 0, nil, net.ErrClosed
 	}
-	bind.rx.mu.Lock()
-	defer bind.rx.mu.Unlock()
+	rs.rx.mu.Lock()
+	defer rs.rx.mu.Unlock()
 
 	var err error
 	var count uint32
@@ -372,30 +374,30 @@ retry:
 			}
 			procyield(1)
 		}
-		count = winrio.DequeueCompletion(bind.rx.cq, results[:])
+		count = winrio.DequeueCompletion(rs.rx.cq, results[:])
 	}
 	if count == 0 {
-		err = winrio.Notify(bind.rx.cq)
+		err = winrio.Notify(rs.rx.cq)
 		if err != nil {
 			return 0, nil, err
 		}
 		var bytes uint32
 		var key uintptr
 		var overlapped *windows.Overlapped
-		err = windows.GetQueuedCompletionStatus(bind.rx.iocp, &bytes, &key, &overlapped, windows.INFINITE)
+		err = windows.GetQueuedCompletionStatus(rs.rx.iocp, &bytes, &key, &overlapped, windows.INFINITE)
 		if err != nil {
 			return 0, nil, err
 		}
 		if isOpen.Load() != 1 {
 			return 0, nil, net.ErrClosed
 		}
-		count = winrio.DequeueCompletion(bind.rx.cq, results[:])
+		count = winrio.DequeueCompletion(rs.rx.cq, results[:])
 		if count == 0 {
 			return 0, nil, io.ErrNoProgress
 		}
 	}
-	bind.rx.Return(1)
-	err = bind.InsertReceiveRequest()
+	rs.rx.Return(1)
+	err = rs.InsertReceiveRequest()
 	if err != nil {
 		return 0, nil, err
 	}
@@ -417,25 +419,25 @@ retry:
 	return n, &ep, nil
 }
 
-func (bind *WinRingBind) receiveIPv4(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (int, error) {
-	bind.mu.RLock()
-	defer bind.mu.RUnlock()
-	return bind.v4.receiveBuf(c, bufs, eps, &bind.isOpen)
+func (rs *rioSocket) receiveIPv4(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (int, error) {
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
+	return rs.v4.receiveBuf(c, bufs, eps, &rs.isOpen)
 }
 
-func (bind *WinRingBind) receiveIPv6(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (int, error) {
-	bind.mu.RLock()
-	defer bind.mu.RUnlock()
-	return bind.v6.receiveBuf(c, bufs, eps, &bind.isOpen)
+func (rs *rioSocket) receiveIPv6(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (int, error) {
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
+	return rs.v6.receiveBuf(c, bufs, eps, &rs.isOpen)
 }
 
 // receiveBuf receives one datagram into a buffer from c.
-func (bind *afWinRingBind) receiveBuf(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint, isOpen *atomic.Uint32) (int, error) {
+func (rs *rioFamily) receiveBuf(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint, isOpen *atomic.Uint32) (int, error) {
 	b, ok := c.Get(bytesPerPacket)
 	if !ok {
 		return 0, mem.ErrNoBuffer
 	}
-	n, ep, err := bind.Receive(b.Bytes()[b.Headroom():], isOpen)
+	n, ep, err := rs.Receive(b.Bytes()[b.Headroom():], isOpen)
 	if err != nil || n == 0 {
 		c.Put(b)
 		return 0, err
@@ -445,80 +447,80 @@ func (bind *afWinRingBind) receiveBuf(c *mem.PoolCache, bufs []mem.Buf, eps []En
 	return 1, nil
 }
 
-func (bind *afWinRingBind) Send(buf []byte, nend *WinRingEndpoint, isOpen *atomic.Uint32) error {
+func (rs *rioFamily) Send(buf []byte, nend *rioAddr, isOpen *atomic.Uint32) error {
 	if isOpen.Load() != 1 {
 		return net.ErrClosed
 	}
 	if len(buf) > bytesPerPacket {
 		return io.ErrShortBuffer
 	}
-	bind.tx.mu.Lock()
-	defer bind.tx.mu.Unlock()
+	rs.tx.mu.Lock()
+	defer rs.tx.mu.Unlock()
 	var results [packetsPerRing]winrio.Result
-	count := winrio.DequeueCompletion(bind.tx.cq, results[:])
-	if count == 0 && bind.tx.isFull {
-		err := winrio.Notify(bind.tx.cq)
+	count := winrio.DequeueCompletion(rs.tx.cq, results[:])
+	if count == 0 && rs.tx.isFull {
+		err := winrio.Notify(rs.tx.cq)
 		if err != nil {
 			return err
 		}
 		var bytes uint32
 		var key uintptr
 		var overlapped *windows.Overlapped
-		err = windows.GetQueuedCompletionStatus(bind.tx.iocp, &bytes, &key, &overlapped, windows.INFINITE)
+		err = windows.GetQueuedCompletionStatus(rs.tx.iocp, &bytes, &key, &overlapped, windows.INFINITE)
 		if err != nil {
 			return err
 		}
 		if isOpen.Load() != 1 {
 			return net.ErrClosed
 		}
-		count = winrio.DequeueCompletion(bind.tx.cq, results[:])
+		count = winrio.DequeueCompletion(rs.tx.cq, results[:])
 		if count == 0 {
 			return io.ErrNoProgress
 		}
 	}
 	if count > 0 {
-		bind.tx.Return(count)
+		rs.tx.Return(count)
 	}
-	packet := bind.tx.Push()
+	packet := rs.tx.Push()
 	packet.addr = *nend
 	copy(packet.data[:], buf)
 	dataBuffer := &winrio.Buffer{
-		Id:     bind.tx.id,
-		Offset: uint32(uintptr(unsafe.Pointer(&packet.data[0])) - bind.tx.packets),
+		Id:     rs.tx.id,
+		Offset: uint32(uintptr(unsafe.Pointer(&packet.data[0])) - rs.tx.packets),
 		Length: uint32(len(buf)),
 	}
 	addressBuffer := &winrio.Buffer{
-		Id:     bind.tx.id,
-		Offset: uint32(uintptr(unsafe.Pointer(&packet.addr)) - bind.tx.packets),
+		Id:     rs.tx.id,
+		Offset: uint32(uintptr(unsafe.Pointer(&packet.addr)) - rs.tx.packets),
 		Length: uint32(unsafe.Sizeof(packet.addr)),
 	}
-	bind.mu.Lock()
-	defer bind.mu.Unlock()
-	return winrio.SendEx(bind.rq, dataBuffer, 1, nil, addressBuffer, nil, nil, 0, 0)
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return winrio.SendEx(rs.rq, dataBuffer, 1, nil, addressBuffer, nil, nil, 0, 0)
 }
 
-func (bind *WinRingBind) Send(bufs []mem.Buf, endpoint Endpoint) error {
-	nend, ok := endpoint.(*WinRingEndpoint)
+func (rs *rioSocket) Send(bufs []mem.Buf, endpoint Endpoint) error {
+	nend, ok := endpoint.(*rioAddr)
 	if !ok {
 		return ErrWrongEndpointType
 	}
-	bind.mu.RLock()
-	defer bind.mu.RUnlock()
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
 	for i := range bufs {
 		buf := bufs[i].Packet()
 		switch nend.family {
 		case windows.AF_INET:
-			if bind.v4.blackhole {
+			if rs.v4.blackhole {
 				continue
 			}
-			if err := bind.v4.Send(buf, nend, &bind.isOpen); err != nil {
+			if err := rs.v4.Send(buf, nend, &rs.isOpen); err != nil {
 				return err
 			}
 		case windows.AF_INET6:
-			if bind.v6.blackhole {
+			if rs.v6.blackhole {
 				continue
 			}
-			if err := bind.v6.Send(buf, nend, &bind.isOpen); err != nil {
+			if err := rs.v6.Send(buf, nend, &rs.isOpen); err != nil {
 				return err
 			}
 		}
@@ -526,7 +528,7 @@ func (bind *WinRingBind) Send(bufs []mem.Buf, endpoint Endpoint) error {
 	return nil
 }
 
-func (s *StdNetBind) BindSocketToInterface4(interfaceIndex uint32, blackhole bool) error {
+func (s *socket) BindSocketToInterface4(interfaceIndex uint32, blackhole bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sysconn, err := s.ipv4.SyscallConn()
@@ -546,7 +548,7 @@ func (s *StdNetBind) BindSocketToInterface4(interfaceIndex uint32, blackhole boo
 	return nil
 }
 
-func (s *StdNetBind) BindSocketToInterface6(interfaceIndex uint32, blackhole bool) error {
+func (s *socket) BindSocketToInterface6(interfaceIndex uint32, blackhole bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sysconn, err := s.ipv6.SyscallConn()
@@ -566,31 +568,31 @@ func (s *StdNetBind) BindSocketToInterface6(interfaceIndex uint32, blackhole boo
 	return nil
 }
 
-func (bind *WinRingBind) BindSocketToInterface4(interfaceIndex uint32, blackhole bool) error {
-	bind.mu.RLock()
-	defer bind.mu.RUnlock()
-	if bind.isOpen.Load() != 1 {
+func (rs *rioSocket) BindSocketToInterface4(interfaceIndex uint32, blackhole bool) error {
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
+	if rs.isOpen.Load() != 1 {
 		return net.ErrClosed
 	}
-	err := bindSocketToInterface4(bind.v4.sock, interfaceIndex)
+	err := bindSocketToInterface4(rs.v4.sock, interfaceIndex)
 	if err != nil {
 		return err
 	}
-	bind.v4.blackhole = blackhole
+	rs.v4.blackhole = blackhole
 	return nil
 }
 
-func (bind *WinRingBind) BindSocketToInterface6(interfaceIndex uint32, blackhole bool) error {
-	bind.mu.RLock()
-	defer bind.mu.RUnlock()
-	if bind.isOpen.Load() != 1 {
+func (rs *rioSocket) BindSocketToInterface6(interfaceIndex uint32, blackhole bool) error {
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
+	if rs.isOpen.Load() != 1 {
 		return net.ErrClosed
 	}
-	err := bindSocketToInterface6(bind.v6.sock, interfaceIndex)
+	err := bindSocketToInterface6(rs.v6.sock, interfaceIndex)
 	if err != nil {
 		return err
 	}
-	bind.v6.blackhole = blackhole
+	rs.v6.blackhole = blackhole
 	return nil
 }
 

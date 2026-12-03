@@ -1,4 +1,4 @@
-package conn
+package udp
 
 import (
 	"net"
@@ -10,15 +10,15 @@ import (
 	"github.com/encodeous/amide-io/mem"
 )
 
-func openLoopback(t *testing.T) (*StdNetBind, []ReceiveFunc, uint16) {
+func openLoopback(t *testing.T) (*socket, []ReceiveFunc, uint16) {
 	t.Helper()
-	bind := NewStdNetBind().(*StdNetBind)
-	fns, port, err := bind.Open(0)
+	sock := newSocket().(*socket)
+	fns, port, err := sock.Open(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { bind.Close() })
-	return bind, fns, port
+	t.Cleanup(func() { sock.Close() })
+	return sock, fns, port
 }
 
 // sendCoalesced sends GSO writes of segs datagrams of size bytes to port,
@@ -68,61 +68,61 @@ func receiveN(t *testing.T, fn ReceiveFunc, c *mem.PoolCache, batch, want, size 
 // Two coalesced reads of the most the kernel coalesces from the network fill
 // one call's buffers exactly.
 func TestReceiveTwoFullReads(t *testing.T) {
-	bind, fns, port := openLoopback(t)
-	if !bind.ipv4RxOffload {
+	sock, fns, port := openLoopback(t)
+	if !sock.ipv4RxOffload {
 		t.Skip("no UDP GRO")
 	}
 	p := newPool(t)
 	c := p.NewCache(16)
 	defer c.Release()
 	sendCoalesced(t, port, 2, udpGROMaxDatagrams, 100)
-	receiveN(t, fns[0], c, bind.BatchSize(), 2*udpGROMaxDatagrams, 100)
+	receiveN(t, fns[0], c, sock.BatchSize(), 2*udpGROMaxDatagrams, 100)
 }
 
 // A same-host sender can coalesce more than the network would; datagrams that
 // do not fit are dropped, without an error or a leak (the pool's Close checks).
 func TestReceiveOverflowDrops(t *testing.T) {
-	bind, fns, port := openLoopback(t)
-	if !bind.ipv4RxOffload {
+	sock, fns, port := openLoopback(t)
+	if !sock.ipv4RxOffload {
 		t.Skip("no UDP GRO")
 	}
 	p := newPool(t)
 	c := p.NewCache(16)
 	defer c.Release()
 	sendCoalesced(t, port, 2, 128, 100)
-	receiveN(t, fns[0], c, bind.BatchSize(), bind.BatchSize(), 100)
+	receiveN(t, fns[0], c, sock.BatchSize(), sock.BatchSize(), 100)
 }
 
 // An IPv6 send after an IPv4 send reaches its address: the pooled UDPAddr
 // once kept the IPv4 send's 4-byte length and sent to a corrupted address.
 func TestSendIPv6AfterIPv4(t *testing.T) {
-	bind, fns, port := openLoopback(t)
+	sock, fns, port := openLoopback(t)
 	if len(fns) < 2 {
 		t.Skip("no IPv6")
 	}
 	p := newPool(t)
 	c := p.NewCache(16)
 	defer c.Release()
-	ep4, _ := bind.ParseEndpoint(net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
-	ep6, _ := bind.ParseEndpoint(net.JoinHostPort("::1", strconv.Itoa(int(port))))
+	ep4, _ := sock.ParseEndpoint(net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
+	ep6, _ := sock.ParseEndpoint(net.JoinHostPort("::1", strconv.Itoa(int(port))))
 
 	// a send to another IPv6 address leaves its bytes in the pooled UDPAddr;
 	// it fails, having no route, which does not matter here
-	other6, _ := bind.ParseEndpoint(net.JoinHostPort("2001:db8::1:2:3", strconv.Itoa(int(port))))
+	other6, _ := sock.ParseEndpoint(net.JoinHostPort("2001:db8::1:2:3", strconv.Itoa(int(port))))
 	out, _ := c.Copy([]byte("dgram"))
 	defer c.Put(out)
 	// alternate, so the pool is likely to hand the same UDPAddr back
 	for range 4 {
-		_ = bind.Send([]mem.Buf{out}, other6)
-		if err := bind.Send([]mem.Buf{out}, ep4); err != nil {
+		_ = sock.Send([]mem.Buf{out}, other6)
+		if err := sock.Send([]mem.Buf{out}, ep4); err != nil {
 			t.Fatal(err)
 		}
-		if err := bind.Send([]mem.Buf{out}, ep6); err != nil {
+		if err := sock.Send([]mem.Buf{out}, ep6); err != nil {
 			t.Fatal(err)
 		}
 	}
-	bufs := make([]mem.Buf, bind.BatchSize())
-	eps := make([]Endpoint, bind.BatchSize())
+	bufs := make([]mem.Buf, sock.BatchSize())
+	eps := make([]Endpoint, sock.BatchSize())
 	done := make(chan int)
 	go func() {
 		got := 0
@@ -147,7 +147,7 @@ func TestSendIPv6AfterIPv4(t *testing.T) {
 			t.Fatalf("received %d of 4 IPv6 datagrams", got)
 		}
 	case <-time.After(2 * time.Second):
-		bind.Close()
+		sock.Close()
 		<-done
 		t.Fatal("IPv6 datagrams never arrived")
 	}
@@ -156,7 +156,7 @@ func TestSendIPv6AfterIPv4(t *testing.T) {
 // Datagrams that arrive one per read are copied into small buffers, so
 // holding many of them does not exhaust the pool's few large blocks.
 func TestSmallReadsDoNotHoldLargeBlocks(t *testing.T) {
-	bind, fns, port := openLoopback(t)
+	sock, fns, port := openLoopback(t)
 	p := newPool(t) // 8 large blocks
 	c := p.NewCache(1)
 	defer c.Release()
@@ -172,8 +172,8 @@ func TestSmallReadsDoNotHoldLargeBlocks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	bufs := make([]mem.Buf, bind.BatchSize())
-	eps := make([]Endpoint, bind.BatchSize())
+	bufs := make([]mem.Buf, sock.BatchSize())
+	eps := make([]Endpoint, sock.BatchSize())
 	var held []mem.Buf
 	defer func() {
 		for _, b := range held {

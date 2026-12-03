@@ -3,7 +3,7 @@
  * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
  */
 
-package bindtest
+package udptest
 
 import (
 	"fmt"
@@ -12,11 +12,11 @@ import (
 	"net/netip"
 	"os"
 
-	"github.com/encodeous/amide-io/conn"
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/udp"
 )
 
-type ChannelBind struct {
+type ChannelSocket struct {
 	rx4, tx4         *chan []byte
 	rx6, tx6         *chan []byte
 	closeSignal      chan bool
@@ -27,33 +27,33 @@ type ChannelBind struct {
 type ChannelEndpoint uint16
 
 var (
-	_ conn.Bind     = (*ChannelBind)(nil)
-	_ conn.Endpoint = (*ChannelEndpoint)(nil)
+	_ udp.Socket   = (*ChannelSocket)(nil)
+	_ udp.Endpoint = (*ChannelEndpoint)(nil)
 )
 
-func NewChannelBinds() [2]conn.Bind {
+func NewChannelSockets() [2]udp.Socket {
 	arx4 := make(chan []byte, 8192)
 	brx4 := make(chan []byte, 8192)
 	arx6 := make(chan []byte, 8192)
 	brx6 := make(chan []byte, 8192)
-	var binds [2]ChannelBind
-	binds[0].rx4 = &arx4
-	binds[0].tx4 = &brx4
-	binds[1].rx4 = &brx4
-	binds[1].tx4 = &arx4
-	binds[0].rx6 = &arx6
-	binds[0].tx6 = &brx6
-	binds[1].rx6 = &brx6
-	binds[1].tx6 = &arx6
-	binds[0].target4 = ChannelEndpoint(1)
-	binds[1].target4 = ChannelEndpoint(2)
-	binds[0].target6 = ChannelEndpoint(3)
-	binds[1].target6 = ChannelEndpoint(4)
-	binds[0].source4 = binds[1].target4
-	binds[0].source6 = binds[1].target6
-	binds[1].source4 = binds[0].target4
-	binds[1].source6 = binds[0].target6
-	return [2]conn.Bind{&binds[0], &binds[1]}
+	var sockets [2]ChannelSocket
+	sockets[0].rx4 = &arx4
+	sockets[0].tx4 = &brx4
+	sockets[1].rx4 = &brx4
+	sockets[1].tx4 = &arx4
+	sockets[0].rx6 = &arx6
+	sockets[0].tx6 = &brx6
+	sockets[1].rx6 = &brx6
+	sockets[1].tx6 = &arx6
+	sockets[0].target4 = ChannelEndpoint(1)
+	sockets[1].target4 = ChannelEndpoint(2)
+	sockets[0].target6 = ChannelEndpoint(3)
+	sockets[1].target6 = ChannelEndpoint(4)
+	sockets[0].source4 = sockets[1].target4
+	sockets[0].source6 = sockets[1].target6
+	sockets[1].source4 = sockets[0].target4
+	sockets[1].source6 = sockets[0].target6
+	return [2]udp.Socket{&sockets[0], &sockets[1]}
 }
 
 func (c ChannelEndpoint) ClearSrc() {}
@@ -68,7 +68,7 @@ func (c ChannelEndpoint) DstIP() netip.Addr { return netip.AddrFrom4([4]byte{127
 
 func (c ChannelEndpoint) SrcIP() netip.Addr { return netip.Addr{} }
 
-func (c *ChannelBind) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uint16, err error) {
+func (c *ChannelSocket) Open(port uint16) (fns []udp.ReceiveFunc, actualPort uint16, err error) {
 	c.closeSignal = make(chan bool)
 	fns = append(fns, c.makeReceiveFunc(*c.rx4))
 	fns = append(fns, c.makeReceiveFunc(*c.rx6))
@@ -79,7 +79,7 @@ func (c *ChannelBind) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uint
 	}
 }
 
-func (c *ChannelBind) Close() error {
+func (c *ChannelSocket) Close() error {
 	if c.closeSignal != nil {
 		select {
 		case <-c.closeSignal:
@@ -90,12 +90,12 @@ func (c *ChannelBind) Close() error {
 	return nil
 }
 
-func (c *ChannelBind) BatchSize() int { return 1 }
+func (c *ChannelSocket) BatchSize() int { return 1 }
 
-func (c *ChannelBind) SetMark(mark uint32) error { return nil }
+func (c *ChannelSocket) SetMark(mark uint32) error { return nil }
 
-func (c *ChannelBind) makeReceiveFunc(ch chan []byte) conn.ReceiveFunc {
-	return func(pc *mem.PoolCache, bufs []mem.Buf, eps []conn.Endpoint) (n int, err error) {
+func (c *ChannelSocket) makeReceiveFunc(ch chan []byte) udp.ReceiveFunc {
+	return func(pc *mem.PoolCache, bufs []mem.Buf, eps []udp.Endpoint) (n int, err error) {
 		select {
 		case <-c.closeSignal:
 			return 0, net.ErrClosed
@@ -114,7 +114,7 @@ func (c *ChannelBind) makeReceiveFunc(ch chan []byte) conn.ReceiveFunc {
 	}
 }
 
-func (c *ChannelBind) Send(bufs []mem.Buf, ep conn.Endpoint) error {
+func (c *ChannelSocket) Send(bufs []mem.Buf, ep udp.Endpoint) error {
 	for i := range bufs {
 		b := bufs[i].Packet()
 		select {
@@ -135,7 +135,7 @@ func (c *ChannelBind) Send(bufs []mem.Buf, ep conn.Endpoint) error {
 	return nil
 }
 
-func (c *ChannelBind) ParseEndpoint(s string) (conn.Endpoint, error) {
+func (c *ChannelSocket) ParseEndpoint(s string) (udp.Endpoint, error) {
 	addr, err := netip.ParseAddrPort(s)
 	if err != nil {
 		return nil, err

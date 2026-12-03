@@ -3,9 +3,9 @@
  * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
  */
 
-package conn
+package udp
 
-func (s *StdNetBind) PeekLookAtSocketFd4() (fd int, err error) {
+func (s *socket) PeekLookAtSocketFd4() (fd int, err error) {
 	sysconn, err := s.ipv4.SyscallConn()
 	if err != nil {
 		return -1, err
@@ -19,7 +19,7 @@ func (s *StdNetBind) PeekLookAtSocketFd4() (fd int, err error) {
 	return
 }
 
-func (s *StdNetBind) PeekLookAtSocketFd6() (fd int, err error) {
+func (s *socket) PeekLookAtSocketFd6() (fd int, err error) {
 	sysconn, err := s.ipv6.SyscallConn()
 	if err != nil {
 		return -1, err

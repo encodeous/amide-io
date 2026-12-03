@@ -5,8 +5,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/encodeous/amide-io/conn"
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/udp"
 )
 
 // BenchmarkWriteGRO writes batches of TCP segments of one flow to /dev/null:
@@ -32,8 +32,8 @@ func BenchmarkWriteGRO(b *testing.B) {
 				vnetHdr:     true,
 				tcpGROTable: newTCPGROTable(),
 				udpGROTable: newUDPGROTable(),
-				toWrite:     make([]int, 0, conn.IdealBatchSize),
-				writeSlices: make([][]byte, 0, conn.IdealBatchSize),
+				toWrite:     make([]int, 0, udp.IdealBatchSize),
+				writeSlices: make([][]byte, 0, udp.IdealBatchSize),
 			}
 			const mss = 1360
 			payload := bytes.Repeat([]byte{1}, mss)

@@ -12,7 +12,7 @@ import (
 	"io"
 	"unsafe"
 
-	"github.com/encodeous/amide-io/conn"
+	"github.com/encodeous/amide-io/udp"
 	"golang.org/x/sys/unix"
 )
 
@@ -73,11 +73,11 @@ type tcpGROTable struct {
 
 func newTCPGROTable() *tcpGROTable {
 	t := &tcpGROTable{
-		itemsByFlow: make(map[tcpFlowKey][]tcpGROItem, conn.IdealBatchSize),
-		itemsPool:   make([][]tcpGROItem, conn.IdealBatchSize),
+		itemsByFlow: make(map[tcpFlowKey][]tcpGROItem, udp.IdealBatchSize),
+		itemsPool:   make([][]tcpGROItem, udp.IdealBatchSize),
 	}
 	for i := range t.itemsPool {
-		t.itemsPool[i] = make([]tcpGROItem, 0, conn.IdealBatchSize)
+		t.itemsPool[i] = make([]tcpGROItem, 0, udp.IdealBatchSize)
 	}
 	return t
 }
@@ -181,11 +181,11 @@ type udpGROTable struct {
 
 func newUDPGROTable() *udpGROTable {
 	u := &udpGROTable{
-		itemsByFlow: make(map[udpFlowKey][]udpGROItem, conn.IdealBatchSize),
-		itemsPool:   make([][]udpGROItem, conn.IdealBatchSize),
+		itemsByFlow: make(map[udpFlowKey][]udpGROItem, udp.IdealBatchSize),
+		itemsPool:   make([][]udpGROItem, udp.IdealBatchSize),
 	}
 	for i := range u.itemsPool {
-		u.itemsPool[i] = make([]udpGROItem, 0, conn.IdealBatchSize)
+		u.itemsPool[i] = make([]udpGROItem, 0, udp.IdealBatchSize)
 	}
 	return u
 }

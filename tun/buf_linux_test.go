@@ -7,8 +7,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/encodeous/amide-io/conn"
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/udp"
 	"golang.org/x/sys/unix"
 )
 
@@ -81,7 +81,7 @@ func tsoFrame(t *testing.T, payload []byte, mss int) []byte {
 }
 
 func newReadTun() *NativeTun {
-	return &NativeTun{readSlices: make([][]byte, conn.IdealBatchSize), readSizes: make([]int, conn.IdealBatchSize)}
+	return &NativeTun{readSlices: make([][]byte, udp.IdealBatchSize), readSizes: make([]int, udp.IdealBatchSize)}
 }
 
 // A TSO read from the kernel is split into one buffer per segment, each a
@@ -96,7 +96,7 @@ func TestReadSplitsTSOIntoBufs(t *testing.T) {
 	payload := bytes.Repeat([]byte("0123456789"), mss*segs/10)
 	in := tsoFrame(t, payload[:mss*segs-300], mss) // short last segment
 
-	bufs := make([]mem.Buf, conn.IdealBatchSize)
+	bufs := make([]mem.Buf, udp.IdealBatchSize)
 	n, err := tun.handleVirtioRead(in, c, bufs)
 	if err != nil || n != segs {
 		t.Fatalf("read: %d, %v", n, err)
@@ -130,7 +130,7 @@ func TestReadSplitsBeyondBatchSize(t *testing.T) {
 	c := p.NewCache(8)
 	defer c.Release()
 	tun := newReadTun()
-	const mss, segs = 100, conn.IdealBatchSize + 22
+	const mss, segs = 100, udp.IdealBatchSize + 22
 	in := tsoFrame(t, bytes.Repeat([]byte{7}, mss*segs), mss)
 	bufs := make([]mem.Buf, segs)
 	n, err := tun.handleVirtioRead(in, c, bufs)
@@ -170,7 +170,7 @@ func TestReadErrorsReleaseBuffers(t *testing.T) {
 	}
 	held = held[3:]
 	c.Release()
-	n, err = tun.handleVirtioRead(in, c, make([]mem.Buf, conn.IdealBatchSize))
+	n, err = tun.handleVirtioRead(in, c, make([]mem.Buf, udp.IdealBatchSize))
 	if !errors.Is(err, mem.ErrNoBuffer) || n != 0 {
 		t.Fatalf("pool exhausted: %d, %v", n, err)
 	}
@@ -202,8 +202,8 @@ func newWriteTun(t *testing.T) (*NativeTun, *os.File) {
 		vnetHdr:     true,
 		tcpGROTable: newTCPGROTable(),
 		udpGROTable: newUDPGROTable(),
-		toWrite:     make([]int, 0, conn.IdealBatchSize),
-		writeSlices: make([][]byte, 0, conn.IdealBatchSize),
+		toWrite:     make([]int, 0, udp.IdealBatchSize),
+		writeSlices: make([][]byte, 0, udp.IdealBatchSize),
 	}, r
 }
 

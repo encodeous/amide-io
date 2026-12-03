@@ -1,6 +1,6 @@
 // Command forward is a minimal end-to-end benchmark: it forwards packets
 // between a TUN device and one UDP peer, with no encryption, using amide-io's
-// tun, conn, and mem packages. Each datagram carries a 16-byte header, as a
+// tun, udp, and mem packages. Each datagram carries a 16-byte header, as a
 // transport's would, added in the packet's headroom and stripped on receipt.
 //
 // See run.sh, which runs two forwarders in network namespaces and measures TCP
@@ -15,9 +15,9 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/encodeous/amide-io/conn"
 	"github.com/encodeous/amide-io/mem"
 	"github.com/encodeous/amide-io/tun"
+	"github.com/encodeous/amide-io/udp"
 )
 
 // headerLen is the length of the header each datagram carries.
@@ -43,18 +43,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("pool: %v", err)
 	}
-	bind := conn.NewStdNetBind()
-	fns, _, err := bind.Open(uint16(*port))
+	sock := udp.NewSocket()
+	fns, _, err := sock.Open(uint16(*port))
 	if err != nil {
-		log.Fatalf("bind: %v", err)
+		log.Fatalf("sock: %v", err)
 	}
-	defer bind.Close()
-	ep, err := bind.ParseEndpoint(*peer)
+	defer sock.Close()
+	ep, err := sock.ParseEndpoint(*peer)
 	if err != nil {
 		log.Fatalf("peer: %v", err)
 	}
 
-	go tunToUDP(dev, bind, ep, pool)
+	go tunToUDP(dev, sock, ep, pool)
 	for _, fn := range fns {
 		go udpToTUN(fn, dev, pool, *rxcopy)
 	}
@@ -63,7 +63,7 @@ func main() {
 	<-sig
 }
 
-func tunToUDP(dev tun.Device, bind conn.Bind, ep conn.Endpoint, pool *mem.Pool) {
+func tunToUDP(dev tun.Device, sock udp.Socket, ep udp.Endpoint, pool *mem.Pool) {
 	c := pool.NewCache(128)
 	bufs := make([]mem.Buf, dev.BatchSize())
 	for {
@@ -80,7 +80,7 @@ func tunToUDP(dev tun.Device, bind conn.Bind, ep conn.Endpoint, pool *mem.Pool) 
 			b.SetPacket(b.Headroom()-headerLen, b.Len()+headerLen)
 			clear(b.Packet()[:headerLen])
 		}
-		if err := bind.Send(bufs[:n], ep); err != nil && !errors.Is(err, net.ErrClosed) {
+		if err := sock.Send(bufs[:n], ep); err != nil && !errors.Is(err, net.ErrClosed) {
 			log.Printf("send: %v", err)
 		}
 		for i := range bufs[:n] {
@@ -89,11 +89,11 @@ func tunToUDP(dev tun.Device, bind conn.Bind, ep conn.Endpoint, pool *mem.Pool) 
 	}
 }
 
-func udpToTUN(fn conn.ReceiveFunc, dev tun.Device, pool *mem.Pool, rxcopy bool) {
+func udpToTUN(fn udp.ReceiveFunc, dev tun.Device, pool *mem.Pool, rxcopy bool) {
 	c := pool.NewCache(128)
-	bufs := make([]mem.Buf, conn.IdealBatchSize)
-	eps := make([]conn.Endpoint, conn.IdealBatchSize)
-	out := make([]mem.Buf, 0, conn.IdealBatchSize)
+	bufs := make([]mem.Buf, udp.IdealBatchSize)
+	eps := make([]udp.Endpoint, udp.IdealBatchSize)
+	out := make([]mem.Buf, 0, udp.IdealBatchSize)
 	for {
 		n, err := fn(c, bufs, eps)
 		if errors.Is(err, net.ErrClosed) {

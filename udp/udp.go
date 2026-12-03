@@ -3,8 +3,9 @@
  * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
  */
 
-// Package conn implements WireGuard's network connections.
-package conn
+// Package udp implements batched UDP sockets, with segmentation and receive
+// offloads (GSO/GRO) on Linux.
+package udp
 
 import (
 	"errors"
@@ -26,25 +27,25 @@ const (
 // of packets received, which may be 0 when every datagram read was dropped;
 // the caller owns bufs[:n] and must release them; on an error, n is 0. Packets received in one
 // read may share a block, and an Endpoint. len(bufs) and len(eps) must be at
-// least the associated Bind.BatchSize(), and the pool's largest buffer must
+// least the associated Socket.BatchSize(), and the pool's largest buffer must
 // hold a 64 KiB read.
 type ReceiveFunc func(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (n int, err error)
 
-// A Bind listens on a port for both IPv6 and IPv4 UDP traffic.
+// A Socket listens on a port for both IPv6 and IPv4 UDP traffic.
 //
-// A Bind interface may also be a PeekLookAtSocketFd or BindSocketToInterface,
+// A Socket interface may also be a PeekLookAtSocketFd or BindSocketToInterface,
 // depending on the platform-specific implementation.
-type Bind interface {
-	// Open puts the Bind into a listening state on a given port and reports the actual
+type Socket interface {
+	// Open puts the Socket into a listening state on a given port and reports the actual
 	// port that it bound to. Passing zero results in a random selection.
 	// fns is the set of functions that will be called to receive packets.
 	Open(port uint16) (fns []ReceiveFunc, actualPort uint16, err error)
 
-	// Close closes the Bind listener.
+	// Close closes the Socket listener.
 	// All fns returned by Open must return net.ErrClosed after a call to Close.
 	Close() error
 
-	// SetMark sets the mark for each packet sent through this Bind.
+	// SetMark sets the mark for each packet sent through this Socket.
 	// This mark is passed to the kernel as the socket option SO_MARK.
 	SetMark(mark uint32) error
 
@@ -60,14 +61,14 @@ type Bind interface {
 	BatchSize() int
 }
 
-// BindSocketToInterface is implemented by Bind objects that support being
+// BindSocketToInterface is implemented by Socket objects that support being
 // tied to a single network interface. Used by wireguard-windows.
 type BindSocketToInterface interface {
 	BindSocketToInterface4(interfaceIndex uint32, blackhole bool) error
 	BindSocketToInterface6(interfaceIndex uint32, blackhole bool) error
 }
 
-// PeekLookAtSocketFd is implemented by Bind objects that support having their
+// PeekLookAtSocketFd is implemented by Socket objects that support having their
 // file descriptor peeked at. Used by wireguard-android.
 type PeekLookAtSocketFd interface {
 	PeekLookAtSocketFd4() (fd int, err error)
@@ -88,8 +89,8 @@ type Endpoint interface {
 }
 
 var (
-	ErrBindAlreadyOpen   = errors.New("bind is already open")
-	ErrWrongEndpointType = errors.New("endpoint type does not correspond with bind type")
+	ErrAlreadyOpen       = errors.New("socket is already open")
+	ErrWrongEndpointType = errors.New("endpoint type does not correspond with socket type")
 )
 
 func (fn ReceiveFunc) PrettyName() string {

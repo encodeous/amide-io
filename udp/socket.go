@@ -3,7 +3,7 @@
  * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
  */
 
-package conn
+package udp
 
 import (
 	"context"
@@ -22,15 +22,15 @@ import (
 )
 
 var (
-	_ Bind = (*StdNetBind)(nil)
+	_ Socket = (*socket)(nil)
 )
 
-// StdNetBind implements Bind for all platforms. While Windows has its own Bind
-// (see bind_windows.go), it may fall back to StdNetBind.
+// socket implements Socket for all platforms. While Windows has its own Socket
+// (see socket_windows.go), it may fall back to socket.
 // TODO: Remove usage of ipv{4,6}.PacketConn when net.UDPConn has comparable
 // methods for sending and receiving multiple datagrams per-syscall. See the
 // proposal in https://github.com/golang/go/issues/45886#issuecomment-1218301564.
-type StdNetBind struct {
+type socket struct {
 	mu            sync.Mutex // protects all fields except as specified
 	ipv4          *net.UDPConn
 	ipv6          *net.UDPConn
@@ -49,8 +49,8 @@ type StdNetBind struct {
 	blackhole6 bool
 }
 
-func NewStdNetBind() Bind {
-	return &StdNetBind{
+func newSocket() Socket {
+	return &socket{
 		udpAddrPool: sync.Pool{
 			New: func() any {
 				return &net.UDPAddr{
@@ -65,7 +65,9 @@ func NewStdNetBind() Bind {
 	}
 }
 
-type StdNetEndpoint struct {
+// An Addr is the Endpoint of Sockets other than Windows': a peer's address and
+// the local source address used to reach it.
+type Addr struct {
 	// AddrPort is the endpoint destination.
 	netip.AddrPort
 	// src is the current sticky source address and interface index, if
@@ -75,39 +77,39 @@ type StdNetEndpoint struct {
 }
 
 var (
-	_ Bind     = (*StdNetBind)(nil)
-	_ Endpoint = &StdNetEndpoint{}
+	_ Socket   = (*socket)(nil)
+	_ Endpoint = &Addr{}
 )
 
-func (*StdNetBind) ParseEndpoint(s string) (Endpoint, error) {
+func (*socket) ParseEndpoint(s string) (Endpoint, error) {
 	e, err := netip.ParseAddrPort(s)
 	if err != nil {
 		return nil, err
 	}
-	return &StdNetEndpoint{
+	return &Addr{
 		AddrPort: e,
 	}, nil
 }
 
-func (e *StdNetEndpoint) ClearSrc() {
+func (e *Addr) ClearSrc() {
 	if e.src != nil {
 		// Truncate src, no need to reallocate.
 		e.src = e.src[:0]
 	}
 }
 
-func (e *StdNetEndpoint) DstIP() netip.Addr {
+func (e *Addr) DstIP() netip.Addr {
 	return e.AddrPort.Addr()
 }
 
 // See control_default,linux, etc for implementations of SrcIP and SrcIfidx.
 
-func (e *StdNetEndpoint) DstToBytes() []byte {
+func (e *Addr) DstToBytes() []byte {
 	b, _ := e.AddrPort.MarshalBinary()
 	return b
 }
 
-func (e *StdNetEndpoint) DstToString() string {
+func (e *Addr) DstToString() string {
 	return e.AddrPort.String()
 }
 
@@ -129,7 +131,7 @@ func listenNet(network string, port int) (*net.UDPConn, int, error) {
 	return conn.(*net.UDPConn), uaddr.Port, nil
 }
 
-func (s *StdNetBind) Open(uport uint16) ([]ReceiveFunc, uint16, error) {
+func (s *socket) Open(uport uint16) ([]ReceiveFunc, uint16, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -137,7 +139,7 @@ func (s *StdNetBind) Open(uport uint16) ([]ReceiveFunc, uint16, error) {
 	var tries int
 
 	if s.ipv4 != nil || s.ipv6 != nil {
-		return nil, 0, ErrBindAlreadyOpen
+		return nil, 0, ErrAlreadyOpen
 	}
 
 	// Attempt to open ipv4 and ipv6 listeners on the same port.
@@ -216,7 +218,7 @@ func newBatch() *batch {
 
 // putBatch resets the messages the batch used, and only those: resetting
 // every message costs more than a small read or write.
-func (s *StdNetBind) putBatch(b *batch) {
+func (s *socket) putBatch(b *batch) {
 	for i := range b.msgs[:b.used] {
 		m := &b.msgs[i]
 		clear(m.Buffers)
@@ -228,7 +230,7 @@ func (s *StdNetBind) putBatch(b *batch) {
 	s.batchPool.Put(b)
 }
 
-func (s *StdNetBind) getBatch() *batch {
+func (s *socket) getBatch() *batch {
 	return s.batchPool.Get().(*batch)
 }
 
@@ -236,7 +238,7 @@ func (s *StdNetBind) getBatch() *batch {
 // would truncate it.
 const maxGROReadSize = 1<<16 - 1
 
-var errGROPool = errors.New("conn: the pool's largest buffer cannot hold a coalesced read")
+var errGROPool = errors.New("udp: the pool's largest buffer cannot hold a coalesced read")
 
 var (
 	// If compilation fails here these are no longer the same underlying type.
@@ -251,7 +253,7 @@ type batchWriter interface {
 	WriteBatch([]ipv6.Message, int) (int, error)
 }
 
-func (s *StdNetBind) receiveIP(
+func (s *socket) receiveIP(
 	br batchReader,
 	conn *net.UDPConn,
 	rxOffload bool,
@@ -320,7 +322,7 @@ func (s *StdNetBind) receiveIP(
 			continue
 		}
 		addrPort := msg.Addr.(*net.UDPAddr).AddrPort()
-		ep := &StdNetEndpoint{AddrPort: addrPort} // TODO: remove allocation
+		ep := &Addr{AddrPort: addrPort} // TODO: remove allocation
 		getSrcFromControl(msg.OOB[:msg.NN], ep)
 		if !rxOffload {
 			pkt := b.rx[i]
@@ -400,28 +402,28 @@ func releaseBufs(c *mem.PoolCache, bufs []mem.Buf) {
 	}
 }
 
-func (s *StdNetBind) makeReceiveIPv4(pc *ipv4.PacketConn, conn *net.UDPConn, rxOffload bool) ReceiveFunc {
+func (s *socket) makeReceiveIPv4(pc *ipv4.PacketConn, conn *net.UDPConn, rxOffload bool) ReceiveFunc {
 	return func(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (n int, err error) {
 		return s.receiveIP(pc, conn, rxOffload, c, bufs, eps)
 	}
 }
 
-func (s *StdNetBind) makeReceiveIPv6(pc *ipv6.PacketConn, conn *net.UDPConn, rxOffload bool) ReceiveFunc {
+func (s *socket) makeReceiveIPv6(pc *ipv6.PacketConn, conn *net.UDPConn, rxOffload bool) ReceiveFunc {
 	return func(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (n int, err error) {
 		return s.receiveIP(pc, conn, rxOffload, c, bufs, eps)
 	}
 }
 
-// TODO: When all Binds handle IdealBatchSize, remove this dynamic function and
+// TODO: When all Sockets handle IdealBatchSize, remove this dynamic function and
 // rename the IdealBatchSize constant to BatchSize.
-func (s *StdNetBind) BatchSize() int {
+func (s *socket) BatchSize() int {
 	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
 		return IdealBatchSize
 	}
 	return 1
 }
 
-func (s *StdNetBind) Close() error {
+func (s *socket) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -461,9 +463,9 @@ func (e ErrUDPGSODisabled) Unwrap() error {
 	return e.RetryErr
 }
 
-func (s *StdNetBind) Send(bufs []mem.Buf, endpoint Endpoint) error {
+func (s *socket) Send(bufs []mem.Buf, endpoint Endpoint) error {
 	if len(bufs) > IdealBatchSize {
-		return fmt.Errorf("conn: %d packets exceed the batch size %d", len(bufs), IdealBatchSize)
+		return fmt.Errorf("udp: %d packets exceed the batch size %d", len(bufs), IdealBatchSize)
 	}
 	s.mu.Lock()
 	blackhole := s.blackhole4
@@ -506,14 +508,14 @@ func (s *StdNetBind) Send(bufs []mem.Buf, endpoint Endpoint) error {
 		ua.IP = ua.IP[:4]
 		copy(ua.IP, as4[:])
 	}
-	ua.Port = int(endpoint.(*StdNetEndpoint).Port())
+	ua.Port = int(endpoint.(*Addr).Port())
 	var (
 		retried bool
 		err     error
 	)
 retry:
 	if offload {
-		n := coalesceMessages(ua, endpoint.(*StdNetEndpoint), pkts, *msgs, setGSOSize)
+		n := coalesceMessages(ua, endpoint.(*Addr), pkts, *msgs, setGSOSize)
 		b.used = max(b.used, n)
 		err = s.send(conn, br, (*msgs)[:n])
 		if err != nil && offload && errShouldDisableUDPGSO(err) {
@@ -533,7 +535,7 @@ retry:
 		for i := range pkts {
 			(*msgs)[i].Addr = ua
 			(*msgs)[i].Buffers = append((*msgs)[i].Buffers[:0], pkts[i])
-			setSrcControl(&(*msgs)[i].OOB, endpoint.(*StdNetEndpoint))
+			setSrcControl(&(*msgs)[i].OOB, endpoint.(*Addr))
 		}
 		err = s.send(conn, br, (*msgs)[:len(pkts)])
 	}
@@ -543,7 +545,7 @@ retry:
 	return err
 }
 
-func (s *StdNetBind) send(conn *net.UDPConn, pc batchWriter, msgs []ipv6.Message) error {
+func (s *socket) send(conn *net.UDPConn, pc batchWriter, msgs []ipv6.Message) error {
 	var (
 		n     int
 		err   error
@@ -595,7 +597,7 @@ type setGSOFunc func(control *[]byte, gsoSize uint16)
 // coalesceMessages coalesces bufs into msgs for UDP GSO, gathering the packets
 // of a message as its buffers rather than copying them together, and returns
 // the number of messages.
-func coalesceMessages(addr *net.UDPAddr, ep *StdNetEndpoint, bufs [][]byte, msgs []ipv6.Message, setGSO setGSOFunc) int {
+func coalesceMessages(addr *net.UDPAddr, ep *Addr, bufs [][]byte, msgs []ipv6.Message, setGSO setGSOFunc) int {
 	var (
 		base     = -1 // index of msg we are currently coalescing into
 		baseLen  int  // length of msgs[base]

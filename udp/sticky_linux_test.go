@@ -5,7 +5,7 @@
  * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
  */
 
-package conn
+package udp
 
 import (
 	"context"
@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func setSrc(ep *StdNetEndpoint, addr netip.Addr, ifidx int32) {
+func setSrc(ep *Addr, addr netip.Addr, ifidx int32) {
 	var buf []byte
 	if addr.Is4() {
 		buf = make([]byte, unix.CmsgSpace(unix.SizeofInet4Pktinfo))
@@ -55,7 +55,7 @@ func setSrc(ep *StdNetEndpoint, addr netip.Addr, ifidx int32) {
 
 func Test_setSrcControl(t *testing.T) {
 	t.Run("IPv4", func(t *testing.T) {
-		ep := &StdNetEndpoint{
+		ep := &Addr{
 			AddrPort: netip.MustParseAddrPort("127.0.0.1:1234"),
 		}
 		setSrc(ep, netip.MustParseAddr("127.0.0.1"), 5)
@@ -84,7 +84,7 @@ func Test_setSrcControl(t *testing.T) {
 	})
 
 	t.Run("IPv6", func(t *testing.T) {
-		ep := &StdNetEndpoint{
+		ep := &Addr{
 			AddrPort: netip.MustParseAddrPort("[::1]:1234"),
 		}
 		setSrc(ep, netip.MustParseAddr("::1"), 5)
@@ -119,7 +119,7 @@ func Test_setSrcControl(t *testing.T) {
 		hdr.Type = 2
 		hdr.Len = 3
 
-		setSrcControl(&control, &StdNetEndpoint{})
+		setSrcControl(&control, &Addr{})
 
 		if len(control) != 0 {
 			t.Errorf("unexpected control: %v", control)
@@ -138,7 +138,7 @@ func Test_getSrcFromControl(t *testing.T) {
 		info.Spec_dst = [4]byte{127, 0, 0, 1}
 		info.Ifindex = 5
 
-		ep := &StdNetEndpoint{}
+		ep := &Addr{}
 		getSrcFromControl(control, ep)
 
 		if ep.SrcIP() != netip.MustParseAddr("127.0.0.1") {
@@ -158,7 +158,7 @@ func Test_getSrcFromControl(t *testing.T) {
 		info.Addr = [16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
 		info.Ifindex = 5
 
-		ep := &StdNetEndpoint{}
+		ep := &Addr{}
 		getSrcFromControl(control, ep)
 
 		if ep.SrcIP() != netip.MustParseAddr("::1") {
@@ -170,7 +170,7 @@ func Test_getSrcFromControl(t *testing.T) {
 	})
 	t.Run("ClearOnEmpty", func(t *testing.T) {
 		var control []byte
-		ep := &StdNetEndpoint{}
+		ep := &Addr{}
 		setSrc(ep, netip.MustParseAddr("::1"), 5)
 
 		getSrcFromControl(control, ep)
@@ -199,7 +199,7 @@ func Test_getSrcFromControl(t *testing.T) {
 		combined = append(combined, zeroControl...)
 		combined = append(combined, control...)
 
-		ep := &StdNetEndpoint{}
+		ep := &Addr{}
 		getSrcFromControl(combined, ep)
 
 		if ep.SrcIP() != netip.MustParseAddr("127.0.0.1") {
