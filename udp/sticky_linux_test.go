@@ -18,9 +18,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func setSrc(ep *Addr, addr netip.Addr, ifidx int32) {
+func setSrc(ep *addr, src netip.Addr, ifidx int32) {
 	var buf []byte
-	if addr.Is4() {
+	if src.Is4() {
 		buf = make([]byte, unix.CmsgSpace(unix.SizeofInet4Pktinfo))
 		hdr := unix.Cmsghdr{
 			Level: unix.IPPROTO_IP,
@@ -31,7 +31,7 @@ func setSrc(ep *Addr, addr netip.Addr, ifidx int32) {
 
 		info := unix.Inet4Pktinfo{
 			Ifindex:  ifidx,
-			Spec_dst: addr.As4(),
+			Spec_dst: src.As4(),
 		}
 		copy(buf[unix.CmsgLen(0):], unsafe.Slice((*byte)(unsafe.Pointer(&info)), unix.SizeofInet4Pktinfo))
 	} else {
@@ -45,7 +45,7 @@ func setSrc(ep *Addr, addr netip.Addr, ifidx int32) {
 
 		info := unix.Inet6Pktinfo{
 			Ifindex: uint32(ifidx),
-			Addr:    addr.As16(),
+			Addr:    src.As16(),
 		}
 		copy(buf[unix.CmsgLen(0):], unsafe.Slice((*byte)(unsafe.Pointer(&info)), unix.SizeofInet6Pktinfo))
 	}
@@ -55,7 +55,7 @@ func setSrc(ep *Addr, addr netip.Addr, ifidx int32) {
 
 func Test_setSrcControl(t *testing.T) {
 	t.Run("IPv4", func(t *testing.T) {
-		ep := &Addr{
+		ep := &addr{
 			AddrPort: netip.MustParseAddrPort("127.0.0.1:1234"),
 		}
 		setSrc(ep, netip.MustParseAddr("127.0.0.1"), 5)
@@ -84,7 +84,7 @@ func Test_setSrcControl(t *testing.T) {
 	})
 
 	t.Run("IPv6", func(t *testing.T) {
-		ep := &Addr{
+		ep := &addr{
 			AddrPort: netip.MustParseAddrPort("[::1]:1234"),
 		}
 		setSrc(ep, netip.MustParseAddr("::1"), 5)
@@ -119,7 +119,7 @@ func Test_setSrcControl(t *testing.T) {
 		hdr.Type = 2
 		hdr.Len = 3
 
-		setSrcControl(&control, &Addr{})
+		setSrcControl(&control, &addr{})
 
 		if len(control) != 0 {
 			t.Errorf("unexpected control: %v", control)
@@ -138,7 +138,7 @@ func Test_getSrcFromControl(t *testing.T) {
 		info.Spec_dst = [4]byte{127, 0, 0, 1}
 		info.Ifindex = 5
 
-		ep := &Addr{}
+		ep := &addr{}
 		getSrcFromControl(control, ep)
 
 		if ep.SrcIP() != netip.MustParseAddr("127.0.0.1") {
@@ -158,7 +158,7 @@ func Test_getSrcFromControl(t *testing.T) {
 		info.Addr = [16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
 		info.Ifindex = 5
 
-		ep := &Addr{}
+		ep := &addr{}
 		getSrcFromControl(control, ep)
 
 		if ep.SrcIP() != netip.MustParseAddr("::1") {
@@ -170,7 +170,7 @@ func Test_getSrcFromControl(t *testing.T) {
 	})
 	t.Run("ClearOnEmpty", func(t *testing.T) {
 		var control []byte
-		ep := &Addr{}
+		ep := &addr{}
 		setSrc(ep, netip.MustParseAddr("::1"), 5)
 
 		getSrcFromControl(control, ep)
@@ -199,7 +199,7 @@ func Test_getSrcFromControl(t *testing.T) {
 		combined = append(combined, zeroControl...)
 		combined = append(combined, control...)
 
-		ep := &Addr{}
+		ep := &addr{}
 		getSrcFromControl(combined, ep)
 
 		if ep.SrcIP() != netip.MustParseAddr("127.0.0.1") {

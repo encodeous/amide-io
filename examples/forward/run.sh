@@ -1,16 +1,18 @@
 #!/bin/bash
 # End-to-end benchmark: iperf3 TCP from namespace a to b through two forwarders
-# (TUN <-> UDP), each pinned to one core with GOMAXPROCS=1.
+# (TUN <-> UDP), each pinned to its CPUs with GOMAXPROCS set to PROCS.
 #
 #   sudo ./run.sh [forward flags...]     e.g. sudo ./run.sh -rxcopy
 #
-# Environment: DURATION (default 10), STREAMS (default 1), CPU_A/CPU_B
-# (forwarders, default 2/4), CPU_CLIENT/CPU_SERVER (iperf3, default 10/12).
+# Environment: DURATION (default 10), STREAMS (default 1), PROCS (GOMAXPROCS,
+# default 1), CPU_A/CPU_B (forwarders' CPU lists, default 2/4),
+# CPU_CLIENT/CPU_SERVER (iperf3, default 10/12).
 set -euo pipefail
 cd "$(dirname "$0")"
 
 DURATION=${DURATION:-10}
 STREAMS=${STREAMS:-1}
+PROCS=${PROCS:-1} # GOMAXPROCS of each forwarder
 CPU_A=${CPU_A:-2}
 CPU_B=${CPU_B:-4}
 CPU_CLIENT=${CPU_CLIENT:-10}
@@ -25,6 +27,8 @@ delns() {
 	ip netns del nyx-fb 2>/dev/null || true
 }
 cleanup() {
+	# processes in a deleted namespace keep running, so stop them first
+	[ -n "${PID_SERVER:-}" ] && kill "$PID_SERVER" 2>/dev/null || true
 	[ -n "${PID_A:-}" ] && kill "$PID_A" 2>/dev/null || true
 	[ -n "${PID_B:-}" ] && kill "$PID_B" 2>/dev/null || true
 	delns
@@ -43,9 +47,9 @@ ns b ip addr add 10.235.0.2/24 dev nyx-fba
 ns a ip link set nyx-fab up
 ns b ip link set nyx-fba up
 
-ip netns exec nyx-fa env GOMAXPROCS=1 taskset -c "$CPU_A" "$BIN" -tun af0 -peer 10.235.0.2:51900 "$@" &
+ip netns exec nyx-fa env GOMAXPROCS="$PROCS" taskset -c "$CPU_A" "$BIN" -tun af0 -peer 10.235.0.2:51900 "$@" &
 PID_A=$!
-ip netns exec nyx-fb env GOMAXPROCS=1 taskset -c "$CPU_B" "$BIN" -tun bf0 -peer 10.235.0.1:51900 "$@" &
+ip netns exec nyx-fb env GOMAXPROCS="$PROCS" taskset -c "$CPU_B" "$BIN" -tun bf0 -peer 10.235.0.1:51900 "$@" &
 PID_B=$!
 for i in $(seq 50); do
 	ns a ip link show af0 >/dev/null 2>&1 && ns b ip link show bf0 >/dev/null 2>&1 && break
@@ -59,6 +63,7 @@ ns a ping -c 1 -W 2 10.236.0.2 >/dev/null
 
 cpu() { awk '{print $14 + $15}' "/proc/$1/stat"; } # utime + stime, in ticks
 ns b taskset -c "$CPU_SERVER" iperf3 -s -1 -B 10.236.0.2 >/dev/null 2>&1 &
+PID_SERVER=$!
 sleep 0.3
 a0=$(cpu "$PID_A"); b0=$(cpu "$PID_B")
 ns a taskset -c "$CPU_CLIENT" iperf3 -c 10.236.0.2 -t "$DURATION" -P "$STREAMS" -J >"$OUT/iperf.json"

@@ -2,6 +2,7 @@ package udp
 
 import (
 	"encoding/binary"
+	"errors"
 	"net"
 	"strconv"
 	"testing"
@@ -27,9 +28,9 @@ func newPool(t *testing.T) *mem.Pool {
 	return p
 }
 
-func TestStdNetBindReceiveFuncAfterClose(t *testing.T) {
+func TestReceiveAfterCloseIsErrClosed(t *testing.T) {
 	sock := newSocket().(*socket)
-	fns, _, err := sock.Open(0)
+	v4, v6, _, err := sock.Open(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,11 +39,13 @@ func TestStdNetBindReceiveFuncAfterClose(t *testing.T) {
 	defer c.Release()
 	bufs := make([]mem.Buf, sock.BatchSize())
 	eps := make([]Endpoint, sock.BatchSize())
-	for _, fn := range fns {
+	for _, fn := range []ReceiveFunc{v4, v6} {
 		// The ReceiveFuncs must not access conn-related fields on socket
 		// unguarded. Close() nils the conn-related fields resulting in a panic
 		// if they violate the mutex.
-		fn(c, bufs, eps)
+		if n, err := fn(c, bufs, eps); n != 0 || !errors.Is(err, net.ErrClosed) {
+			t.Errorf("%s after Close: %d, %v, want net.ErrClosed", fn.PrettyName(), n, err)
+		}
 	}
 }
 
@@ -108,7 +111,7 @@ func Test_coalesceMessages(t *testing.T) {
 
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			addr := &net.UDPAddr{
+			ua := &net.UDPAddr{
 				IP:   net.ParseIP("127.0.0.1").To4(),
 				Port: 1,
 			}
@@ -117,12 +120,12 @@ func Test_coalesceMessages(t *testing.T) {
 				msgs[i].Buffers = make([][]byte, 1, udpSegmentMaxDatagrams)
 				msgs[i].OOB = make([]byte, 0, 2)
 			}
-			got := coalesceMessages(addr, &Addr{AddrPort: addr.AddrPort()}, tt.buffs, msgs, mockSetGSOSize)
+			got := coalesceMessages(ua, &addr{AddrPort: ua.AddrPort()}, tt.buffs, msgs, mockSetGSOSize)
 			if got != len(tt.wantLens) {
 				t.Fatalf("got len %d want: %d", got, len(tt.wantLens))
 			}
 			for i := 0; i < got; i++ {
-				if msgs[i].Addr != addr {
+				if msgs[i].Addr != ua {
 					t.Errorf("msgs[%d].Addr != passed addr", i)
 				}
 				gotLen := 0
@@ -200,7 +203,7 @@ func TestStdNetBindLoopback(t *testing.T) {
 	c := p.NewCache(16)
 	defer c.Release()
 	sock := newSocket()
-	fns, port, err := sock.Open(0)
+	v4, _, port, err := sock.Open(0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +238,7 @@ func TestStdNetBindLoopback(t *testing.T) {
 		t.Logf("%d datagrams in %d reads, tx offload %v, rx offload %v", got, reads, sb.ipv4TxOffload, sb.ipv4RxOffload)
 	}()
 	for got < count {
-		n, err := fns[0](c, bufs, eps)
+		n, err := v4(c, bufs, eps)
 		if err != nil {
 			t.Fatal(err)
 		}

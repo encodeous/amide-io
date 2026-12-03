@@ -25,7 +25,8 @@ const (
 // A ReceiveFunc receives packets from the network into buffers it gets from
 // c, and stores them in bufs and their senders in eps. It returns the number
 // of packets received, which may be 0 when every datagram read was dropped;
-// the caller owns bufs[:n] and must release them; on an error, n is 0. Packets received in one
+// the caller owns bufs[:n] and must release them; on an error, n is 0. A
+// ReceiveFunc must not be called concurrently with itself. Packets received in one
 // read may share a block, and an Endpoint. len(bufs) and len(eps) must be at
 // least the associated Socket.BatchSize(), and the pool's largest buffer must
 // hold a 64 KiB read.
@@ -38,11 +39,14 @@ type ReceiveFunc func(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (n int, 
 type Socket interface {
 	// Open puts the Socket into a listening state on a given port and reports the actual
 	// port that it bound to. Passing zero results in a random selection.
-	// fns is the set of functions that will be called to receive packets.
-	Open(port uint16) (fns []ReceiveFunc, actualPort uint16, err error)
+	// v4 and v6 receive the IPv4 and IPv6 packets; one of them is nil if
+	// the system does not support its address family. Each is called on its
+	// own goroutine.
+	Open(port uint16) (v4, v6 ReceiveFunc, actualPort uint16, err error)
 
 	// Close closes the Socket listener.
-	// All fns returned by Open must return net.ErrClosed after a call to Close.
+	// The ReceiveFuncs returned by Open must return net.ErrClosed after a
+	// call to Close.
 	Close() error
 
 	// SetMark sets the mark for each packet sent through this Socket.
@@ -57,7 +61,7 @@ type Socket interface {
 	ParseEndpoint(s string) (Endpoint, error)
 
 	// BatchSize is the number of buffers expected to be passed to
-	// the ReceiveFuncs, and the maximum expected to be passed to SendBatch.
+	// the ReceiveFuncs, and the maximum expected to be passed to Send.
 	BatchSize() int
 }
 
@@ -86,6 +90,7 @@ type Endpoint interface {
 	DstToBytes() []byte  // used for mac2 cookie calculations
 	DstIP() netip.Addr
 	SrcIP() netip.Addr
+	SrcIfidx() int32 // index of the local interface packets arrive on, or 0
 }
 
 var (

@@ -68,15 +68,15 @@ func (c ChannelEndpoint) DstIP() netip.Addr { return netip.AddrFrom4([4]byte{127
 
 func (c ChannelEndpoint) SrcIP() netip.Addr { return netip.Addr{} }
 
-func (c *ChannelSocket) Open(port uint16) (fns []udp.ReceiveFunc, actualPort uint16, err error) {
+func (c ChannelEndpoint) SrcIfidx() int32 { return 0 }
+
+func (c *ChannelSocket) Open(port uint16) (v4, v6 udp.ReceiveFunc, actualPort uint16, err error) {
 	c.closeSignal = make(chan bool)
-	fns = append(fns, c.makeReceiveFunc(*c.rx4))
-	fns = append(fns, c.makeReceiveFunc(*c.rx6))
+	v4, v6 = c.makeReceiveFunc(*c.rx4), c.makeReceiveFunc(*c.rx6)
 	if rand.Uint32()&1 == 0 {
-		return fns, uint16(c.source4), nil
-	} else {
-		return fns, uint16(c.source6), nil
+		return v4, v6, uint16(c.source4), nil
 	}
+	return v4, v6, uint16(c.source6), nil
 }
 
 func (c *ChannelSocket) Close() error {

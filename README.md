@@ -55,13 +55,16 @@ Send and receive UDP:
 
 ```go
 sock := udp.NewSocket()
-fns, _, _ := sock.Open(51820)
+v4, _, _, _ := sock.Open(51820) // IPv4; the second result receives IPv6
 peer, _ := sock.ParseEndpoint("192.0.2.1:51820")
 
-sock.Send(bufs[:n], peer) // the buffers stay yours
+out, _ := c.Copy([]byte("hello"))
+sock.Send([]mem.Buf{out}, peer) // the buffer stays yours
+c.Put(out)
 
+bufs = make([]mem.Buf, sock.BatchSize())
 eps := make([]udp.Endpoint, sock.BatchSize())
-n, _ = fns[0](c, bufs, eps)
+n, _ = v4(c, bufs, eps) // on its own goroutine, one per family
 dev.Write(bufs[:n]) // forward them to the TUN device
 for _, b := range bufs[:n] {
 	c.Put(b)

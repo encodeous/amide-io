@@ -648,38 +648,114 @@ func (tun *NativeTun) initFromFlags(name string) error {
 	return err
 }
 
-// CreateTUN creates a Device with the provided name and MTU.
-func CreateTUN(name string, mtu int) (Device, error) {
+// openQueue opens a queue of the TUN device name, created if it does not
+// exist, with flags in addition to the usual ones, and returns its file
+// descriptor, nonblocking.
+func openQueue(name string, flags uint16) (int, error) {
 	nfd, err := unix.Open(cloneDevicePath, unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("CreateTUN(%q) failed; %s does not exist", name, cloneDevicePath)
+			return -1, fmt.Errorf("CreateTUN(%q) failed; %s does not exist", name, cloneDevicePath)
 		}
-		return nil, err
+		return -1, err
 	}
 
 	ifr, err := unix.NewIfreq(name)
 	if err != nil {
-		return nil, err
+		unix.Close(nfd)
+		return -1, err
 	}
 	// IFF_VNET_HDR enables the "tun status hack" via routineHackListener()
 	// where a null write will return EINVAL indicating the TUN is up.
-	ifr.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI | unix.IFF_VNET_HDR)
+	ifr.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI | unix.IFF_VNET_HDR | flags)
 	err = unix.IoctlIfreq(nfd, unix.TUNSETIFF, ifr)
 	if err != nil {
-		return nil, err
+		unix.Close(nfd)
+		return -1, err
 	}
 
 	err = unix.SetNonblock(nfd, true)
 	if err != nil {
 		unix.Close(nfd)
+		return -1, err
+	}
+	// Note that the above -- open,ioctl,nonblock -- must happen prior to
+	// handing it to netpoll.
+	return nfd, nil
+}
+
+// CreateTUN creates a Device with the provided name and MTU.
+func CreateTUN(name string, mtu int) (Device, error) {
+	nfd, err := openQueue(name, 0)
+	if err != nil {
 		return nil, err
 	}
+	return CreateTUNFromFile(os.NewFile(uintptr(nfd), cloneDevicePath), mtu)
+}
 
-	// Note that the above -- open,ioctl,nonblock -- must happen prior to handing it to netpoll as below this line.
+// CreateMultiQueueTUN creates a TUN device with the given number of queues,
+// and returns a Device for each. The kernel assigns each flow to one queue by
+// hash, so that the queues can be read and written in parallel while each
+// flow stays in order. The first Device reports the device's events and sets
+// its MTU; the others report no events. Each Device is closed on its own.
+func CreateMultiQueueTUN(name string, mtu, queues int) ([]Device, error) {
+	if queues < 1 {
+		return nil, errors.New("tun: a device needs at least one queue")
+	}
+	devs := make([]Device, 0, queues)
+	fail := func(err error) ([]Device, error) {
+		for _, d := range devs {
+			d.Close()
+		}
+		return nil, err
+	}
+	for i := range queues {
+		nfd, err := openQueue(name, unix.IFF_MULTI_QUEUE)
+		if err != nil {
+			return fail(err)
+		}
+		file := os.NewFile(uintptr(nfd), cloneDevicePath)
+		if i == 0 {
+			d, err := CreateTUNFromFile(file, mtu)
+			if err != nil {
+				file.Close()
+				return fail(err)
+			}
+			devs = append(devs, d)
+			// name may be a pattern, such as "tun%d"
+			if name, err = d.Name(); err != nil {
+				return fail(err)
+			}
+			continue
+		}
+		d, err := newQueue(file, name)
+		if err != nil {
+			file.Close()
+			return fail(err)
+		}
+		devs = append(devs, d)
+	}
+	return devs, nil
+}
 
-	fd := os.NewFile(uintptr(nfd), cloneDevicePath)
-	return CreateTUNFromFile(fd, mtu)
+// newQueue returns a Device for another queue of the TUN device name, which
+// reports no events.
+func newQueue(file *os.File, name string) (Device, error) {
+	tun := &NativeTun{
+		tunFile:     file,
+		events:      make(chan Event),
+		errors:      make(chan error, 5),
+		tcpGROTable: newTCPGROTable(),
+		udpGROTable: newUDPGROTable(),
+		toWrite:     make([]int, 0, udp.IdealBatchSize),
+		writeSlices: make([][]byte, 0, udp.IdealBatchSize),
+		readSlices:  make([][]byte, udp.IdealBatchSize),
+		readSizes:   make([]int, udp.IdealBatchSize),
+	}
+	if err := tun.initFromFlags(name); err != nil {
+		return nil, err
+	}
+	return tun, nil
 }
 
 // CreateTUNFromFile creates a Device from an os.File with the provided MTU.

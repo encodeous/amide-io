@@ -13,9 +13,11 @@ type Cache struct {
 }
 
 // NewCache returns a Cache that moves batch blocks at a time to and from the
-// arena. The cache holds at most 2*batch free blocks.
+// arena. The cache holds at most 2*batch free blocks. batch is limited to an
+// eighth of the arena, so that a cache holds at most a quarter of it and
+// cannot take blocks that other caches need.
 func (a *Arena) NewCache(batch int) *Cache {
-	batch = max(batch, 1)
+	batch = max(1, min(batch, a.Blocks()/8))
 	return &Cache{arena: a, batch: batch, free: make([]uint32, 0, 2*batch)}
 }
 

@@ -61,7 +61,7 @@ type Arena struct {
 // is rounded up to a multiple of 64 bytes, so that every block is cache-line
 // aligned.
 func NewArena(blockSize, count int) (*Arena, error) {
-	if blockSize <= 0 || blockSize > MaxBlockSize || count <= 0 || count > 1<<31 {
+	if blockSize <= 0 || blockSize > MaxBlockSize || count <= 0 || int64(count) > 1<<31 {
 		return nil, ErrInvalidSize
 	}
 	blockSize = (blockSize + blockAlign - 1) &^ (blockAlign - 1)

@@ -144,6 +144,8 @@ func (e *rioAddr) DstIP() netip.Addr {
 	return netip.Addr{}
 }
 
+func (e *rioAddr) SrcIfidx() int32 { return 0 } // not supported
+
 func (e *rioAddr) SrcIP() netip.Addr {
 	return netip.Addr{} // not supported
 }
@@ -271,7 +273,7 @@ func (rs *rioFamily) Open(family int32, sa windows.Sockaddr) (windows.Sockaddr, 
 	return sa, nil
 }
 
-func (rs *rioSocket) Open(port uint16) (recvFns []ReceiveFunc, selectedPort uint16, err error) {
+func (rs *rioSocket) Open(port uint16) (v4, v6 ReceiveFunc, selectedPort uint16, err error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	defer func() {
@@ -280,30 +282,30 @@ func (rs *rioSocket) Open(port uint16) (recvFns []ReceiveFunc, selectedPort uint
 		}
 	}()
 	if rs.isOpen.Load() != 0 {
-		return nil, 0, ErrAlreadyOpen
+		return nil, nil, 0, ErrAlreadyOpen
 	}
 	var sa windows.Sockaddr
 	sa, err = rs.v4.Open(windows.AF_INET, &windows.SockaddrInet4{Port: int(port)})
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
 	sa, err = rs.v6.Open(windows.AF_INET6, &windows.SockaddrInet6{Port: sa.(*windows.SockaddrInet4).Port})
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
 	selectedPort = uint16(sa.(*windows.SockaddrInet6).Port)
 	for i := 0; i < packetsPerRing; i++ {
 		err = rs.v4.InsertReceiveRequest()
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		err = rs.v6.InsertReceiveRequest()
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 	}
 	rs.isOpen.Store(1)
-	return []ReceiveFunc{rs.receiveIPv4, rs.receiveIPv6}, selectedPort, err
+	return rs.receiveIPv4, rs.receiveIPv6, selectedPort, err
 }
 
 func (rs *rioSocket) Close() error {
@@ -355,9 +357,11 @@ func (rs *rioFamily) InsertReceiveRequest() error {
 //go:linkname procyield runtime.procyield
 func procyield(cycles uint32)
 
-func (rs *rioFamily) Receive(buf []byte, isOpen *atomic.Uint32) (int, Endpoint, error) {
+// Receive receives one datagram, copying it out of the ring into a buffer from
+// c of its own size.
+func (rs *rioFamily) Receive(c *mem.PoolCache, isOpen *atomic.Uint32) (mem.Buf, Endpoint, error) {
 	if isOpen.Load() != 1 {
-		return 0, nil, net.ErrClosed
+		return mem.Buf{}, nil, net.ErrClosed
 	}
 	rs.rx.mu.Lock()
 	defer rs.rx.mu.Unlock()
@@ -370,7 +374,7 @@ retry:
 	for tries := 0; count == 0 && tries < receiveSpins; tries++ {
 		if tries > 0 {
 			if isOpen.Load() != 1 {
-				return 0, nil, net.ErrClosed
+				return mem.Buf{}, nil, net.ErrClosed
 			}
 			procyield(1)
 		}
@@ -379,44 +383,50 @@ retry:
 	if count == 0 {
 		err = winrio.Notify(rs.rx.cq)
 		if err != nil {
-			return 0, nil, err
+			return mem.Buf{}, nil, err
 		}
 		var bytes uint32
 		var key uintptr
 		var overlapped *windows.Overlapped
 		err = windows.GetQueuedCompletionStatus(rs.rx.iocp, &bytes, &key, &overlapped, windows.INFINITE)
 		if err != nil {
-			return 0, nil, err
+			return mem.Buf{}, nil, err
 		}
 		if isOpen.Load() != 1 {
-			return 0, nil, net.ErrClosed
+			return mem.Buf{}, nil, net.ErrClosed
 		}
 		count = winrio.DequeueCompletion(rs.rx.cq, results[:])
 		if count == 0 {
-			return 0, nil, io.ErrNoProgress
+			return mem.Buf{}, nil, io.ErrNoProgress
 		}
 	}
 	rs.rx.Return(1)
 	err = rs.InsertReceiveRequest()
 	if err != nil {
-		return 0, nil, err
+		return mem.Buf{}, nil, err
 	}
 	// We limit the MTU well below the 65k max for practicality, but this means a remote host can still send us
 	// huge packets. Just try again when this happens. The infinite loop this could cause is still limited to
 	// attacker bandwidth, just like the rest of the receive path.
 	if windows.Errno(results[0].Status) == windows.WSAEMSGSIZE {
 		if isOpen.Load() != 1 {
-			return 0, nil, net.ErrClosed
+			return mem.Buf{}, nil, net.ErrClosed
 		}
 		goto retry
 	}
 	if results[0].Status != 0 {
-		return 0, nil, windows.Errno(results[0].Status)
+		return mem.Buf{}, nil, windows.Errno(results[0].Status)
 	}
 	packet := (*ringPacket)(unsafe.Pointer(uintptr(results[0].RequestContext)))
 	ep := packet.addr
-	n := copy(buf, packet.data[:results[0].BytesTransferred])
-	return n, &ep, nil
+	if results[0].BytesTransferred == 0 {
+		return mem.Buf{}, &ep, nil
+	}
+	b, ok := c.Copy(packet.data[:results[0].BytesTransferred])
+	if !ok {
+		return mem.Buf{}, nil, mem.ErrNoBuffer
+	}
+	return b, &ep, nil
 }
 
 func (rs *rioSocket) receiveIPv4(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (int, error) {
@@ -433,16 +443,10 @@ func (rs *rioSocket) receiveIPv6(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoin
 
 // receiveBuf receives one datagram into a buffer from c.
 func (rs *rioFamily) receiveBuf(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint, isOpen *atomic.Uint32) (int, error) {
-	b, ok := c.Get(bytesPerPacket)
-	if !ok {
-		return 0, mem.ErrNoBuffer
-	}
-	n, ep, err := rs.Receive(b.Bytes()[b.Headroom():], isOpen)
-	if err != nil || n == 0 {
-		c.Put(b)
+	b, ep, err := rs.Receive(c, isOpen)
+	if err != nil || !b.Valid() {
 		return 0, err
 	}
-	b.SetLen(n)
 	bufs[0], eps[0] = b, ep
 	return 1, nil
 }

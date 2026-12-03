@@ -9,15 +9,15 @@ package udp
 
 import "net/netip"
 
-func (e *Addr) SrcIP() netip.Addr {
+func (e *addr) SrcIP() netip.Addr {
 	return netip.Addr{}
 }
 
-func (e *Addr) SrcIfidx() int32 {
+func (e *addr) SrcIfidx() int32 {
 	return 0
 }
 
-func (e *Addr) SrcToString() string {
+func (e *addr) SrcToString() string {
 	return ""
 }
 
@@ -27,16 +27,16 @@ func (e *Addr) SrcToString() string {
 
 // getSrcFromControl parses the control for PKTINFO and if found updates ep with
 // the source information found.
-func getSrcFromControl(control []byte, ep *Addr) {
+func getSrcFromControl(control []byte, ep *addr) {
 }
 
 // setSrcControl parses the control for PKTINFO and if found updates ep with
 // the source information found.
-func setSrcControl(control *[]byte, ep *Addr) {
+func setSrcControl(control *[]byte, ep *addr) {
 }
 
 // stickyControlSize returns the recommended buffer size for pooling sticky
 // offloading control data.
 const stickyControlSize = 0
 
-const StdNetSupportsStickySockets = false
+const SupportsStickySockets = false

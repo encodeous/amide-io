@@ -22,7 +22,12 @@ func newArena(t *testing.T, blockSize, count int) *Arena {
 }
 
 func TestNewArenaRejectsInvalidSizes(t *testing.T) {
-	for _, c := range []struct{ size, count int }{{0, 1}, {1, 0}, {-1, 1}, {1, -1}, {1 << 40, 1 << 30}} {
+	const maxInt = int(^uint(0) >> 1)
+	for _, c := range []struct{ size, count int }{
+		{0, 1}, {1, 0}, {-1, 1}, {1, -1},
+		{MaxBlockSize + 1, 1},                   // block too large
+		{MaxBlockSize, maxInt/MaxBlockSize + 1}, // total size overflows
+	} {
 		if _, err := NewArena(c.size, c.count); !errors.Is(err, ErrInvalidSize) {
 			t.Errorf("NewArena(%d, %d) = %v, want ErrInvalidSize", c.size, c.count, err)
 		}
@@ -269,4 +274,26 @@ func BenchmarkMake(b *testing.B) {
 		sink[0] = 1
 	}
 	_ = sink
+}
+
+// A cache holds at most a quarter of its arena, so one goroutine's cache
+// cannot starve another's, as a cache asked for 64 of 64 blocks once did.
+func TestCacheCannotHoardArena(t *testing.T) {
+	a := newArena(t, 64, 64)
+	c1, c2 := a.NewCache(64), a.NewCache(64)
+	b, ok := c1.Alloc()
+	if !ok {
+		t.Fatal("first cache: no block")
+	}
+	c1.Free(b)
+	if c1.Held() > a.Blocks()/4 {
+		t.Fatalf("a cache holds %d of %d blocks", c1.Held(), a.Blocks())
+	}
+	b2, ok := c2.Alloc()
+	if !ok {
+		t.Fatal("second cache starved")
+	}
+	c2.Free(b2)
+	c1.Release()
+	c2.Release()
 }

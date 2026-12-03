@@ -23,3 +23,18 @@ func TestPrettyName(t *testing.T) {
 		}
 	})
 }
+
+func TestSocketReceiveFuncNames(t *testing.T) {
+	sock := NewSocket()
+	v4, v6, _, err := sock.Open(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sock.Close()
+	want := []string{"v4", "v6"}
+	for i, fn := range []ReceiveFunc{v4, v6} {
+		if got := fn.PrettyName(); got != want[i] {
+			t.Errorf("receive func %d is named %q, want %q", i, got, want[i])
+		}
+	}
+}

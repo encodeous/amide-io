@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/encodeous/amide-io/mem"
@@ -65,20 +66,37 @@ func newSocket() Socket {
 	}
 }
 
-// An Addr is the Endpoint of Sockets other than Windows': a peer's address and
-// the local source address used to reach it.
-type Addr struct {
+// An addr is a peer's address, also containing the local address its packets
+// arrive at, so that replies are sent from that address. It is the Endpoint
+// used on all platforms except Windows.
+//
+// Its source is never changed once the addr is handed out, as several holders
+// may share it: ClearSrc only marks it cleared, and a cleared addr has no
+// source.
+type addr struct {
 	// AddrPort is the endpoint destination.
 	netip.AddrPort
 	// src is the current sticky source address and interface index, if
 	// supported. Typically this is a PKTINFO structure from/for control
 	// messages, see unix.PKTINFO for an example.
 	src []byte
+	// cleared is set by ClearSrc. A receiver reuses the addr of the last
+	// sender for its next packets, but not once its source was cleared: the
+	// next packet then brings a new addr, with the source learned again.
+	cleared atomic.Bool
+}
+
+// source returns the sticky source of e, or nil once it was cleared.
+func (e *addr) source() []byte {
+	if e.cleared.Load() {
+		return nil
+	}
+	return e.src
 }
 
 var (
 	_ Socket   = (*socket)(nil)
-	_ Endpoint = &Addr{}
+	_ Endpoint = &addr{}
 )
 
 func (*socket) ParseEndpoint(s string) (Endpoint, error) {
@@ -86,30 +104,28 @@ func (*socket) ParseEndpoint(s string) (Endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Addr{
+	return &addr{
 		AddrPort: e,
 	}, nil
 }
 
-func (e *Addr) ClearSrc() {
-	if e.src != nil {
-		// Truncate src, no need to reallocate.
-		e.src = e.src[:0]
-	}
+// ClearSrc forgets the source of e, for every holder of e.
+func (e *addr) ClearSrc() {
+	e.cleared.Store(true)
 }
 
-func (e *Addr) DstIP() netip.Addr {
+func (e *addr) DstIP() netip.Addr {
 	return e.AddrPort.Addr()
 }
 
 // See control_default,linux, etc for implementations of SrcIP and SrcIfidx.
 
-func (e *Addr) DstToBytes() []byte {
+func (e *addr) DstToBytes() []byte {
 	b, _ := e.AddrPort.MarshalBinary()
 	return b
 }
 
-func (e *Addr) DstToString() string {
+func (e *addr) DstToString() string {
 	return e.AddrPort.String()
 }
 
@@ -131,15 +147,14 @@ func listenNet(network string, port int) (*net.UDPConn, int, error) {
 	return conn.(*net.UDPConn), uaddr.Port, nil
 }
 
-func (s *socket) Open(uport uint16) ([]ReceiveFunc, uint16, error) {
+func (s *socket) Open(uport uint16) (v4, v6 ReceiveFunc, actualPort uint16, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var err error
 	var tries int
 
 	if s.ipv4 != nil || s.ipv6 != nil {
-		return nil, 0, ErrAlreadyOpen
+		return nil, nil, 0, ErrAlreadyOpen
 	}
 
 	// Attempt to open ipv4 and ipv6 listeners on the same port.
@@ -152,7 +167,7 @@ again:
 
 	v4conn, port, err = listenNet("udp4", port)
 	if err != nil && !errors.Is(err, syscall.EAFNOSUPPORT) {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
 
 	// Listen on the same port as we're using for ipv4.
@@ -164,16 +179,15 @@ again:
 	}
 	if err != nil && !errors.Is(err, syscall.EAFNOSUPPORT) {
 		v4conn.Close()
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
-	var fns []ReceiveFunc
 	if v4conn != nil {
 		s.ipv4TxOffload, s.ipv4RxOffload = supportsUDPOffload(v4conn)
 		if runtime.GOOS == "linux" || runtime.GOOS == "android" {
 			v4pc = ipv4.NewPacketConn(v4conn)
 			s.ipv4PC = v4pc
 		}
-		fns = append(fns, s.makeReceiveIPv4(v4pc, v4conn, s.ipv4RxOffload))
+		v4 = newReceiver(v4conn, s.ipv4RxOffload).receiveIPv4
 		s.ipv4 = v4conn
 	}
 	if v6conn != nil {
@@ -182,14 +196,14 @@ again:
 			v6pc = ipv6.NewPacketConn(v6conn)
 			s.ipv6PC = v6pc
 		}
-		fns = append(fns, s.makeReceiveIPv6(v6pc, v6conn, s.ipv6RxOffload))
+		v6 = newReceiver(v6conn, s.ipv6RxOffload).receiveIPv6
 		s.ipv6 = v6conn
 	}
-	if len(fns) == 0 {
-		return nil, 0, syscall.EAFNOSUPPORT
+	if v4 == nil && v6 == nil {
+		return nil, nil, 0, syscall.EAFNOSUPPORT
 	}
 
-	return fns, uint16(port), nil
+	return v4, v6, uint16(port), nil
 }
 
 // A batch is the state of one receive or send call.
@@ -197,15 +211,13 @@ type batch struct {
 	// ipv6.Message and ipv4.Message are interchangeable as they are both
 	// aliases for x/net/internal/socket.Message.
 	msgs []ipv6.Message
-	rx   []mem.Buf // buffers read into
-	pkts [][]byte  // packets being sent
-	used int       // number of msgs to reset
+	pkts [][]byte // packets being sent
+	used int      // number of msgs to reset
 }
 
 func newBatch() *batch {
 	b := &batch{
 		msgs: make([]ipv6.Message, IdealBatchSize),
-		rx:   make([]mem.Buf, IdealBatchSize),
 		pkts: make([][]byte, 0, IdealBatchSize),
 	}
 	for i := range b.msgs {
@@ -245,106 +257,8 @@ var (
 	_ ipv6.Message = ipv4.Message{}
 )
 
-type batchReader interface {
-	ReadBatch([]ipv6.Message, int) (int, error)
-}
-
 type batchWriter interface {
 	WriteBatch([]ipv6.Message, int) (int, error)
-}
-
-func (s *socket) receiveIP(
-	br batchReader,
-	conn *net.UDPConn,
-	rxOffload bool,
-	c *mem.PoolCache,
-	bufs []mem.Buf,
-	eps []Endpoint,
-) (n int, err error) {
-	b := s.getBatch()
-	defer s.putBatch(b)
-	linux := runtime.GOOS == "linux" || runtime.GOOS == "android"
-
-	// With rxOffload, every read is a large buffer holding up to
-	// udpGROMaxDatagrams coalesced datagrams, and there are as many reads as
-	// fill bufs. Otherwise every read is one datagram, moved to a buffer its
-	// size afterwards; at most nonGROReads large buffers are held while
-	// waiting.
-	reads := 1
-	if linux {
-		if rxOffload {
-			reads = max(1, len(bufs)/udpGROMaxDatagrams)
-		} else {
-			reads = min(len(bufs), nonGROReads)
-		}
-	}
-	reads = min(reads, len(b.msgs))
-	got := 0
-	for ; got < reads; got++ {
-		rb, ok := c.GetLarge()
-		if !ok {
-			break
-		}
-		if rb.Tailroom() < maxGROReadSize {
-			c.Put(rb)
-			releaseBufs(c, b.rx[:got])
-			return 0, errGROPool
-		}
-		b.rx[got] = rb
-		b.msgs[got].Buffers[0] = rb.Bytes()[rb.Headroom():]
-		b.msgs[got].OOB = b.msgs[got].OOB[:cap(b.msgs[got].OOB)]
-		b.used = got + 1
-	}
-	defer releaseBufs(c, b.rx[:got])
-	if got == 0 {
-		return 0, mem.ErrNoBuffer
-	}
-
-	var numMsgs int
-	if linux {
-		numMsgs, err = br.ReadBatch(b.msgs[:got], 0)
-		if err != nil {
-			return 0, err
-		}
-	} else {
-		msg := &b.msgs[0]
-		msg.N, msg.NN, _, msg.Addr, err = conn.ReadMsgUDP(msg.Buffers[0], msg.OOB)
-		if err != nil {
-			return 0, err
-		}
-		numMsgs = 1
-	}
-	// A datagram that cannot be delivered (no buffer for it, or no room left
-	// in bufs) is dropped, as the network would; the rest are still returned.
-	for i := range numMsgs {
-		msg := &b.msgs[i]
-		if msg.N == 0 || n == len(bufs) {
-			continue
-		}
-		addrPort := msg.Addr.(*net.UDPAddr).AddrPort()
-		ep := &Addr{AddrPort: addrPort} // TODO: remove allocation
-		getSrcFromControl(msg.OOB[:msg.NN], ep)
-		if !rxOffload {
-			pkt := b.rx[i]
-			pkt.SetLen(msg.N)
-			b.rx[i] = mem.Buf{}
-			if fit, ok := c.Fit(pkt); ok {
-				bufs[n], eps[n] = fit, ep
-				n++
-			}
-			continue
-		}
-		gsoSize, err := getGSOSize(msg.OOB[:msg.NN])
-		if err != nil {
-			continue
-		}
-		if msg.N < groSplitMinRead {
-			n = copyCoalesced(c, b.rx[i], msg.N, gsoSize, ep, bufs, eps, n)
-		} else {
-			n, _ = splitCoalesced(b.rx[i], msg.N, gsoSize, ep, bufs, eps, n)
-		}
-	}
-	return n, nil
 }
 
 var errSplitOverflow = errors.New("splitting coalesced packet resulted in overflow")
@@ -402,18 +316,6 @@ func releaseBufs(c *mem.PoolCache, bufs []mem.Buf) {
 	}
 }
 
-func (s *socket) makeReceiveIPv4(pc *ipv4.PacketConn, conn *net.UDPConn, rxOffload bool) ReceiveFunc {
-	return func(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (n int, err error) {
-		return s.receiveIP(pc, conn, rxOffload, c, bufs, eps)
-	}
-}
-
-func (s *socket) makeReceiveIPv6(pc *ipv6.PacketConn, conn *net.UDPConn, rxOffload bool) ReceiveFunc {
-	return func(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (n int, err error) {
-		return s.receiveIP(pc, conn, rxOffload, c, bufs, eps)
-	}
-}
-
 // TODO: When all Sockets handle IdealBatchSize, remove this dynamic function and
 // rename the IdealBatchSize constant to BatchSize.
 func (s *socket) BatchSize() int {
@@ -467,6 +369,10 @@ func (s *socket) Send(bufs []mem.Buf, endpoint Endpoint) error {
 	if len(bufs) > IdealBatchSize {
 		return fmt.Errorf("udp: %d packets exceed the batch size %d", len(bufs), IdealBatchSize)
 	}
+	ep, ok := endpoint.(*addr)
+	if !ok || !ep.AddrPort.Addr().IsValid() {
+		return ErrWrongEndpointType
+	}
 	s.mu.Lock()
 	blackhole := s.blackhole4
 	conn := s.ipv4
@@ -508,14 +414,14 @@ func (s *socket) Send(bufs []mem.Buf, endpoint Endpoint) error {
 		ua.IP = ua.IP[:4]
 		copy(ua.IP, as4[:])
 	}
-	ua.Port = int(endpoint.(*Addr).Port())
+	ua.Port = int(ep.Port())
 	var (
 		retried bool
 		err     error
 	)
 retry:
 	if offload {
-		n := coalesceMessages(ua, endpoint.(*Addr), pkts, *msgs, setGSOSize)
+		n := coalesceMessages(ua, ep, pkts, *msgs, setGSOSize)
 		b.used = max(b.used, n)
 		err = s.send(conn, br, (*msgs)[:n])
 		if err != nil && offload && errShouldDisableUDPGSO(err) {
@@ -533,9 +439,12 @@ retry:
 	} else {
 		b.used = max(b.used, len(pkts))
 		for i := range pkts {
+			// setSrcControl may leave OOB alone (on Android), so a GSO
+			// option from a failed coalesced send must not remain
+			(*msgs)[i].OOB = (*msgs)[i].OOB[:0]
 			(*msgs)[i].Addr = ua
 			(*msgs)[i].Buffers = append((*msgs)[i].Buffers[:0], pkts[i])
-			setSrcControl(&(*msgs)[i].OOB, endpoint.(*Addr))
+			setSrcControl(&(*msgs)[i].OOB, ep)
 		}
 		err = s.send(conn, br, (*msgs)[:len(pkts)])
 	}
@@ -597,7 +506,7 @@ type setGSOFunc func(control *[]byte, gsoSize uint16)
 // coalesceMessages coalesces bufs into msgs for UDP GSO, gathering the packets
 // of a message as its buffers rather than copying them together, and returns
 // the number of messages.
-func coalesceMessages(addr *net.UDPAddr, ep *Addr, bufs [][]byte, msgs []ipv6.Message, setGSO setGSOFunc) int {
+func coalesceMessages(addr *net.UDPAddr, ep *addr, bufs [][]byte, msgs []ipv6.Message, setGSO setGSOFunc) int {
 	var (
 		base     = -1 // index of msg we are currently coalescing into
 		baseLen  int  // length of msgs[base]
