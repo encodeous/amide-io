@@ -1,0 +1,16 @@
+# editors
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# go
+go.work
+go.work.sum
+*.test
+*.out
+*.prof
+coverage.*
+
+
+examples/forward/forward
