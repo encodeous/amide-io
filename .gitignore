@@ -16,3 +16,4 @@ coverage.*
 bench/forward/forward
 bench/relay/relay
 bench/hop/hop
+bench/compare/bin/

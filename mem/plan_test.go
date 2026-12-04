@@ -169,3 +169,88 @@ func TestClassBatch(t *testing.T) {
 		t.Errorf("64 KiB class, batch 8: %d, want 1", got)
 	}
 }
+
+// Class sizes must be multiples of 64, so that a class's configured size is
+// its block size, which Plan and Pool both choose classes by.
+func TestClassSizesAreMultiplesOf64(t *testing.T) {
+	for _, size := range []int{1500, 100, 65<<10 + 1} {
+		if p, err := NewPool(PoolConfig{Classes: []Class{{Size: size, Count: 1}}}); err == nil {
+			p.Close()
+			t.Errorf("a class of %d bytes was accepted", size)
+		}
+	}
+	plan := NewPlan(PoolConfig{Classes: []Class{{Size: 1500}}})
+	plan.Buffers(1, 100)
+	if _, err := plan.NewPool(); err == nil {
+		t.Error("a plan with a class of 1500 bytes made a pool")
+	}
+}
+
+// Buffers for packets of up to a size fit however small the packets are.
+func TestPlanBuffersUpToSize(t *testing.T) {
+	plan := NewPlan(PoolConfig{Classes: []Class{{Size: 2048}, {Size: 1 << 16}}})
+	plan.Caches(1, 1)
+	plan.Buffers(10, 60000)
+	p, err := plan.NewPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	c := p.NewCache(1)
+	for _, size := range []int{100, 60000} {
+		var bufs []Buf
+		for i := range 10 {
+			b, ok := c.Get(size)
+			if !ok {
+				t.Fatalf("%d-byte buffer %d of 10 planned was not available", size, i)
+			}
+			bufs = append(bufs, b)
+		}
+		p.PutBatch(bufs)
+	}
+	c.Release()
+}
+
+// Large counts blocks of the largest class, which GetLarge takes.
+func TestPlanLarge(t *testing.T) {
+	plan := NewPlan(PoolConfig{Classes: []Class{{Size: 2048}, {Size: 1 << 16}, {Size: 1 << 20}}})
+	plan.Buffers(1, 100)
+	plan.Large(3)
+	if got := plan.Counts(); got[0] != 1 || got[1] != 0 || got[2] != 3 {
+		t.Fatalf("counts %v, want [1 0 3]", got)
+	}
+}
+
+// A PutBatch that panics part-way, on a buffer released already, still
+// returns the blocks it freed; one with a buffer of another pool releases
+// nothing.
+func TestPutBatchPanicKeepsBlocks(t *testing.T) {
+	p, err := NewPool(PoolConfig{Classes: []Class{{Size: 2048, Count: 4}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	b1, _ := p.Get(10)
+	b2, _ := p.Get(10)
+	func() {
+		defer func() { recover() }()
+		p.PutBatch([]Buf{b1, b2, b1})
+	}()
+	if got := p.Arenas()[0].Available(); got != 4 {
+		t.Fatalf("%d of 4 blocks free after a failed PutBatch", got)
+	}
+
+	b3, _ := p.Get(10)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("PutBatch accepted a zero Buf")
+			}
+		}()
+		p.PutBatch([]Buf{b3, {}})
+	}()
+	if got := p.Arenas()[0].Available(); got != 3 {
+		t.Fatalf("PutBatch released a buffer of a batch it rejected: %d of 4 free", got)
+	}
+	b3.Release()
+}

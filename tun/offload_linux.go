@@ -467,7 +467,9 @@ func coalesceTCPPackets(mode canCoalesce, pkt []byte, pktBuffsIndex int, gsoSize
 		// Flip the slice headers in bufs as part of prepend. The index of item
 		// is already being tracked for writing.
 		bufs[old], bufs[i] = bufs[i], bufs[old]
-		g.segs[old], g.segs[i] = g.segs[i], g.segs[old][:0]
+		stale := g.segs[old]
+		clear(stale) // reset clears only up to the length it is given
+		g.segs[old], g.segs[i] = g.segs[i], stale[:0]
 		g.lens[old], g.lens[i] = g.lens[i], 0
 	} else {
 		pktHead = bufs[item.bufsIndex][bufsOffset:]
@@ -965,7 +967,7 @@ func gsoSplit(in []byte, hdr virtioNetHdr, outBuffs [][]byte, sizes []int, outOf
 		transportHeaderLen := int(hdr.hdrLen - hdr.csumStart)
 		lenForPseudo := uint16(transportHeaderLen + segmentDataLen)
 		transportCSumNoFold := pseudoNoFold + uint64(lenForPseudo)
-		transportCSum := ^checksum(out[hdr.csumStart:totalLen], transportCSumNoFold)
+		transportCSum := mangle0(^checksum(out[hdr.csumStart:totalLen], transportCSumNoFold))
 		binary.BigEndian.PutUint16(out[hdr.csumStart+hdr.csumOffset:], transportCSum)
 
 		nextSegmentDataAt += int(hdr.gsoSize)
@@ -979,6 +981,16 @@ func gsoNoneChecksum(in []byte, cSumStart, cSumOffset uint16) error {
 	// checksum we compute. This is typically the pseudo-header checksum.
 	initial := binary.BigEndian.Uint16(in[cSumAt:])
 	in[cSumAt], in[cSumAt+1] = 0, 0
-	binary.BigEndian.PutUint16(in[cSumAt:], ^checksum(in[cSumStart:], uint64(initial)))
+	binary.BigEndian.PutUint16(in[cSumAt:], mangle0(^checksum(in[cSumStart:], uint64(initial))))
 	return nil
+}
+
+// mangle0 returns a transport checksum as written, which is 0xffff rather
+// than 0, as the kernel writes it: a UDP checksum of 0 means none, which
+// IPv6 does not allow, while 0xffff is the same in ones' complement.
+func mangle0(csum uint16) uint16 {
+	if csum == 0 {
+		return 0xffff
+	}
+	return csum
 }

@@ -6,15 +6,15 @@
 #   sudo ./run.sh [hop flags...]     e.g. sudo ./run.sh -lanes 2
 #
 # Environment: DURATION (default 10), STREAMS (default 1), PROCS (GOMAXPROCS,
-# default 2), CPU (the forwarder's CPU list, default 2,4), CPU_CLIENT and
+# default 1), CPU (the forwarder's CPU list, default 2), CPU_CLIENT and
 # CPU_SERVER (iperf3, default 10 and 12).
 set -euo pipefail
 cd "$(dirname "$0")"
 
 DURATION=${DURATION:-10}
 STREAMS=${STREAMS:-1}
-PROCS=${PROCS:-2}
-CPU=${CPU:-2,4}
+PROCS=${PROCS:-1}
+CPU=${CPU:-2}
 CPU_CLIENT=${CPU_CLIENT:-10}
 CPU_SERVER=${CPU_SERVER:-12}
 BIN=${BIN:-./hop}

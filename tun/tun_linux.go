@@ -602,6 +602,9 @@ func (tun *NativeTun) Read(c *mem.PoolCache, bufs []mem.Buf) (int, error) {
 // Block only in a goroutine that has a core of its own: one pinned to a core,
 // with GOMAXPROCS above the number of such goroutines. Sharing a core with
 // other goroutines, blocking reads are markedly slower.
+//
+// SetBlockingReads waits for a read in progress to return. Set it before
+// reading.
 func (tun *NativeTun) SetBlockingReads(on bool) error {
 	tun.readOpMu.Lock()
 	defer tun.readOpMu.Unlock()
@@ -640,6 +643,10 @@ func (tun *NativeTun) read(b []byte) (int, error) {
 	n, rerr := tun.rawN, tun.rawErr
 	tun.rawBuf, tun.rawErr = nil, nil
 	if err != nil {
+		if tun.closed.Load() {
+			// Close closed the file first: the poller's "use of closed file"
+			return 0, os.ErrClosed
+		}
 		return 0, err
 	}
 	return n, rerr
@@ -888,6 +895,7 @@ func newQueue(file *os.File, name string) (Device, error) {
 }
 
 // CreateTUNFromFile creates a Device from an os.File with the provided MTU.
+// If it fails, it closes file.
 func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 	tun := &NativeTun{
 		tunFile:                 file,
@@ -902,30 +910,36 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 		readSizes:               make([]int, udp.IdealBatchSize),
 	}
 
+	// Close undoes whatever is done, including starting the listeners
+	fail := func(err error) (Device, error) {
+		tun.Close()
+		return nil, err
+	}
+
 	name, err := tun.Name()
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 
 	err = tun.initFromFlags(name)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 
 	// start event listener
 	tun.index, err = getIFIndex(name)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 
 	tun.netlinkSock, err = createNetlinkSocket()
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	tun.netlinkCancel, err = rwcancel.NewRWCancel(tun.netlinkSock)
 	if err != nil {
 		unix.Close(tun.netlinkSock)
-		return nil, err
+		return fail(err)
 	}
 
 	tun.hackListenerClosed.Lock()
@@ -934,8 +948,7 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 
 	err = tun.setMTU(mtu)
 	if err != nil {
-		unix.Close(tun.netlinkSock)
-		return nil, err
+		return fail(err)
 	}
 
 	return tun, nil

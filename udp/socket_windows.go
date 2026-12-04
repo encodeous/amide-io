@@ -400,30 +400,40 @@ retry:
 			return mem.Buf{}, nil, io.ErrNoProgress
 		}
 	}
+	// copy the datagram out of its slot before the slot is posted again, as
+	// a new datagram may fill it at once
+	packet := (*ringPacket)(unsafe.Pointer(uintptr(results[0].RequestContext)))
+	status, size := results[0].Status, results[0].BytesTransferred
+	ep := packet.addr
+	var b mem.Buf
+	copied := true
+	if status == 0 && size > 0 {
+		b, copied = c.Copy(packet.data[:size])
+	}
 	rs.rx.Return(1)
 	err = rs.InsertReceiveRequest()
 	if err != nil {
+		if b.Valid() {
+			c.Put(b)
+		}
 		return mem.Buf{}, nil, err
 	}
 	// We limit the MTU well below the 65k max for practicality, but this means a remote host can still send us
 	// huge packets. Just try again when this happens. The infinite loop this could cause is still limited to
 	// attacker bandwidth, just like the rest of the receive path.
-	if windows.Errno(results[0].Status) == windows.WSAEMSGSIZE {
+	if windows.Errno(status) == windows.WSAEMSGSIZE {
 		if isOpen.Load() != 1 {
 			return mem.Buf{}, nil, net.ErrClosed
 		}
 		goto retry
 	}
-	if results[0].Status != 0 {
-		return mem.Buf{}, nil, windows.Errno(results[0].Status)
+	if status != 0 {
+		return mem.Buf{}, nil, windows.Errno(status)
 	}
-	packet := (*ringPacket)(unsafe.Pointer(uintptr(results[0].RequestContext)))
-	ep := packet.addr
-	if results[0].BytesTransferred == 0 {
+	if size == 0 {
 		return mem.Buf{}, &ep, nil
 	}
-	b, ok := c.Copy(packet.data[:results[0].BytesTransferred])
-	if !ok {
+	if !copied {
 		return mem.Buf{}, nil, mem.ErrNoBuffer
 	}
 	return b, &ep, nil

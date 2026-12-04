@@ -55,8 +55,8 @@ start() { # namespace cpus mode args...
 	ip netns exec "nyx-r$n" env GOMAXPROCS="$LANES" taskset -c "$cpus" "$bin" -mode "$mode" -lanes "$LANES" "$@" >"$OUT/$mode.log" 2>&1 &
 	PIDS+=($!)
 }
-start c "$CPU_SINK" sink -port 52000
-start b "$CPU_RELAY" relay -port 52000 -to 10.237.2.3:52000
+start c "$CPU_SINK" sink -port 52000 -size "$SIZE"
+start b "$CPU_RELAY" relay -port 52000 -to 10.237.2.3:52000 -size "$SIZE"
 sleep 0.5
 start a "$CPU_GEN" gen -port 52000 -to 10.237.1.2:52000 -size "$SIZE"
 sleep "$DURATION"

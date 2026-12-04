@@ -33,12 +33,36 @@ fn main() {
     );
     let sock = Arc::new(UdpSocket::bind(("0.0.0.0", port)).expect("bind"));
     sock.connect(&peer).expect("peer");
+    set_buffers(&sock);
     let t = {
         let (dev, sock) = (dev.clone(), sock.clone());
         thread::spawn(move || tun_to_udp(&dev, &sock, mtu))
     };
     udp_to_tun(&sock, &dev, mtu);
     t.join().unwrap();
+}
+
+// set_buffers gives the socket the 7 MiB buffers amide-io and wireguard-go ask
+// for: forced past the system's limit when privileged, asked for otherwise.
+fn set_buffers(sock: &UdpSocket) {
+    let size: libc::c_int = 7 << 20;
+    let set = |opt| unsafe {
+        libc::setsockopt(
+            sock.as_raw_fd(),
+            libc::SOL_SOCKET,
+            opt,
+            (&size as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        ) == 0
+    };
+    for (force, plain) in [
+        (libc::SO_RCVBUFFORCE, libc::SO_RCVBUF),
+        (libc::SO_SNDBUFFORCE, libc::SO_SNDBUF),
+    ] {
+        if !set(force) {
+            set(plain);
+        }
+    }
 }
 
 fn tun_to_udp(dev: &SyncDevice, sock: &UdpSocket, mtu: u16) {

@@ -12,7 +12,7 @@ import (
 // write, so that a table allocates only as it grows.
 type flowTable[K comparable, I any] struct {
 	flows []flow[K, I]
-	index []uint16 // 1 + the index of a flow, or 0 for an empty slot
+	index []uint32 // 1 + the index of a flow, or 0 for an empty slot
 	shift uint     // 64 - log2(len(index))
 }
 
@@ -20,7 +20,7 @@ type flowTable[K comparable, I any] struct {
 type flow[K comparable, I any] struct {
 	key   K
 	hash  uint64
-	slot  uint16 // its slot in index
+	slot  uint32 // its slot in index
 	items []I
 }
 
@@ -29,7 +29,7 @@ type flow[K comparable, I any] struct {
 const minFlowSlots = 256
 
 func newFlowTable[K comparable, I any]() flowTable[K, I] {
-	return flowTable[K, I]{index: make([]uint16, minFlowSlots), shift: 64 - 8}
+	return flowTable[K, I]{index: make([]uint32, minFlowSlots), shift: 64 - 8}
 }
 
 // find returns the flow of key, whose hash is h, or nil.
@@ -63,14 +63,14 @@ func (t *flowTable[K, I]) add(key K, h uint64) *flow[K, I] {
 		t.flows = append(t.flows, flow[K, I]{})
 	}
 	f := &t.flows[n]
-	f.key, f.hash, f.slot, f.items = key, h, uint16(s), f.items[:0]
-	t.index[s] = uint16(n + 1)
+	f.key, f.hash, f.slot, f.items = key, h, uint32(s), f.items[:0]
+	t.index[s] = uint32(n + 1)
 	return f
 }
 
 // grow doubles the index, placing the flows again.
 func (t *flowTable[K, I]) grow() {
-	t.index = make([]uint16, 2*len(t.index))
+	t.index = make([]uint32, 2*len(t.index))
 	t.shift--
 	mask := uint64(len(t.index) - 1)
 	for n := range t.flows {
@@ -79,8 +79,8 @@ func (t *flowTable[K, I]) grow() {
 		for t.index[s] != 0 {
 			s = (s + 1) & mask
 		}
-		f.slot = uint16(s)
-		t.index[s] = uint16(n + 1)
+		f.slot = uint32(s)
+		t.index[s] = uint32(n + 1)
 	}
 }
 
@@ -92,13 +92,13 @@ func (t *flowTable[K, I]) reset() {
 	t.flows = t.flows[:0]
 }
 
-// hashFlow mixes the fields that tell flows apart into the high bits of a
-// hash: the ports, a word of each address that differs between hosts (the
-// whole of an IPv4 address, the low half of an IPv6 one), and extra.
+// hashFlow mixes the fields that tell flows apart, the ports, both addresses
+// whole, and extra, into the high bits of a hash.
 func hashFlow(srcAddr, dstAddr *[16]byte, srcPort, dstPort uint16, extra uint32) uint64 {
+	src := binary.LittleEndian.Uint64(srcAddr[0:]) ^ bits.RotateLeft64(binary.LittleEndian.Uint64(srcAddr[8:]), 32)
+	dst := binary.LittleEndian.Uint64(dstAddr[0:]) ^ bits.RotateLeft64(binary.LittleEndian.Uint64(dstAddr[8:]), 32)
 	x := uint64(srcPort)<<48 | uint64(dstPort)<<32 | uint64(extra)
-	x ^= uint64(binary.LittleEndian.Uint32(srcAddr[0:]))<<32 | uint64(binary.LittleEndian.Uint32(dstAddr[0:]))
-	x ^= bits.RotateLeft64(binary.LittleEndian.Uint64(srcAddr[8:]), 17) ^ binary.LittleEndian.Uint64(dstAddr[8:])
+	x ^= src ^ bits.RotateLeft64(dst, 17)
 	x *= 0x9e3779b97f4a7c15
 	return x ^ x>>29
 }

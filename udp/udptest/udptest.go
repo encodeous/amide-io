@@ -72,7 +72,7 @@ func (c ChannelEndpoint) SrcIfidx() int32 { return 0 }
 
 func (c *ChannelSocket) Open(port uint16) (v4, v6 udp.ReceiveFunc, actualPort uint16, err error) {
 	c.closeSignal = make(chan bool)
-	v4, v6 = c.makeReceiveFunc(*c.rx4), c.makeReceiveFunc(*c.rx6)
+	v4, v6 = c.makeReceiveFunc(*c.rx4, c.target4), c.makeReceiveFunc(*c.rx6, c.target6)
 	if rand.Uint32()&1 == 0 {
 		return v4, v6, uint16(c.source4), nil
 	}
@@ -94,7 +94,7 @@ func (c *ChannelSocket) BatchSize() int { return 1 }
 
 func (c *ChannelSocket) SetMark(mark uint32) error { return nil }
 
-func (c *ChannelSocket) makeReceiveFunc(ch chan []byte) udp.ReceiveFunc {
+func (c *ChannelSocket) makeReceiveFunc(ch chan []byte, from ChannelEndpoint) udp.ReceiveFunc {
 	return func(pc *mem.PoolCache, bufs []mem.Buf, eps []udp.Endpoint) (n int, err error) {
 		select {
 		case <-c.closeSignal:
@@ -108,7 +108,7 @@ func (c *ChannelSocket) makeReceiveFunc(ch chan []byte) udp.ReceiveFunc {
 				return 0, mem.ErrNoBuffer
 			}
 			bufs[0] = b
-			eps[0] = c.target6
+			eps[0] = from
 			return 1, nil
 		}
 	}

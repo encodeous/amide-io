@@ -83,6 +83,10 @@ func (b Buf) Split(off, n int) Buf {
 
 // Release releases the buffer's reference. If it was the last reference, the
 // block returns to its arena. b must not be used afterwards.
+//
+// Buffers split from one block share its references, so releasing a buffer
+// twice while another holds the block takes that one's reference, and is
+// caught only when it is used or released in turn.
 func (b Buf) Release() {
 	if b.arena.unref(b.index, b.gen) {
 		b.arena.put(b.index)

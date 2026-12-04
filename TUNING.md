@@ -15,7 +15,8 @@ so its packets stay in order.
 A `mem.Plan` sizes a pool from what its users hold at most: add each
 goroutine's `PoolCache`, and the buffers held at once, such as a batch per
 reader until it is written; `udp.ReceiveHolds` gives what a receive function
-holds. A planned pool does not run out while its users stay within the plan.
+holds, its packets and the large blocks it reads into, which `Plan.Large`
+adds. A planned pool does not run out while its users stay within the plan.
 
 Only goroutines that allocate need a `PoolCache`. A goroutine that only frees
 buffers others allocated should free them with `Pool.PutBatch`, which keeps
@@ -54,6 +55,8 @@ that a forwarding goroutine never waits for a processor.
 
 ## Socket buffers
 
-A UDP socket drops what arrives while its receive buffer is full. If
-`nstat -az UdpRcvbufErrors` grows, raise `net.core.rmem_max` and
-`net.core.rmem_default`.
+A UDP socket drops what arrives while its receive buffer is full. amide-io
+asks for 7 MiB buffers, which a process with CAP_NET_ADMIN gets whatever the
+system's limit; otherwise the kernel caps them at `net.core.rmem_max` and
+`net.core.wmem_max`. If `nstat -az UdpRcvbufErrors` grows, raise those to at
+least 7340032.

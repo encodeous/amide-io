@@ -57,7 +57,7 @@ func main() {
 	plan.Buffers(*lanes*genBatch, *size)
 	rxPackets, rxLarge := udp.ReceiveHolds(udp.IdealBatchSize)
 	plan.Buffers(receivers*rxPackets, *size)
-	plan.Buffers(receivers*rxLarge, 1<<16)
+	plan.Large(receivers * rxLarge)
 	pool, err := plan.NewPool()
 	if err != nil {
 		log.Fatalf("pool: %v", err)

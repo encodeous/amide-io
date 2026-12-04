@@ -68,11 +68,27 @@ func stdCopy(src, dst *os.File) {
 	}
 }
 
+// socketBuffer is the socket buffer size amide-io and wireguard-go ask for.
+const socketBuffer = 7 << 20
+
 func stdUDP(port int) *net.UDPConn {
 	c, err := net.ListenUDP("udp", &net.UDPAddr{Port: port})
 	if err != nil {
 		log.Fatalf("udp: %v", err)
 	}
+	// as amide-io and wireguard-go do: forced past the system's limit when
+	// privileged, asked for otherwise
+	rc, err := c.SyscallConn()
+	if err != nil {
+		log.Fatalf("udp: %v", err)
+	}
+	rc.Control(func(fd uintptr) {
+		for _, opt := range [][2]int{{unix.SO_RCVBUFFORCE, unix.SO_RCVBUF}, {unix.SO_SNDBUFFORCE, unix.SO_SNDBUF}} {
+			if unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, opt[0], socketBuffer) != nil {
+				unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, opt[1], socketBuffer)
+			}
+		}
+	})
 	return c
 }
 

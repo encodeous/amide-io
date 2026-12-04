@@ -27,9 +27,11 @@ const (
 // of packets received, which may be 0 when every datagram read was dropped;
 // the caller owns bufs[:n] and must release them; on an error, n is 0. A
 // ReceiveFunc must not be called concurrently with itself. Packets received in one
-// read may share a block, and an Endpoint. len(bufs) and len(eps) must be at
-// least the associated Socket.BatchSize(), and the pool's largest buffer must
-// hold a 64 KiB read.
+// read may share a block, and an Endpoint. Packets sharing a block lie side by
+// side in it, so they have no headroom or tailroom: PoolCache.Fit copies one
+// into a buffer that has. len(bufs) and len(eps) must be at least the
+// associated Socket.BatchSize(), and the pool's largest buffer must hold a 64
+// KiB read.
 type ReceiveFunc func(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (n int, err error)
 
 // ReceiveHolds returns the most buffers that a ReceiveFunc called with n bufs

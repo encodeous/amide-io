@@ -8,6 +8,7 @@
 package udp
 
 import (
+	"encoding/binary"
 	"fmt"
 	"unsafe"
 
@@ -15,7 +16,10 @@ import (
 )
 
 const (
+	// sizeOfGSOData is the size of UDP_SEGMENT's data, a uint16; the kernel
+	// reports UDP_GRO's as an int, of sizeOfGROData.
 	sizeOfGSOData = 2
+	sizeOfGROData = 4
 )
 
 // getGSOSize parses control for UDP_GRO and if found returns its GSO size data.
@@ -32,10 +36,8 @@ func getGSOSize(control []byte) (int, error) {
 		if err != nil {
 			return 0, fmt.Errorf("error parsing socket control message: %w", err)
 		}
-		if hdr.Level == unix.SOL_UDP && hdr.Type == unix.UDP_GRO && len(data) >= sizeOfGSOData {
-			var gso uint16
-			copy(unsafe.Slice((*byte)(unsafe.Pointer(&gso)), sizeOfGSOData), data[:sizeOfGSOData])
-			return int(gso), nil
+		if hdr.Level == unix.SOL_UDP && hdr.Type == unix.UDP_GRO && len(data) >= sizeOfGROData {
+			return int(int32(binary.NativeEndian.Uint32(data))), nil
 		}
 	}
 	return 0, nil

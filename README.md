@@ -50,8 +50,8 @@ plan := mem.NewPlan(mem.PoolConfig{
 plan.Caches(3, 64)      // three goroutines, each with a cache of 64
 plan.Buffers(128, 1500) // a TUN reader's batch, held until it is sent
 packets, large := udp.ReceiveHolds(128)
-plan.Buffers(2*packets, 1500)  // two UDP receivers' batches,
-plan.Buffers(2*large, 64<<10) // and the blocks they read into
+plan.Buffers(2*packets, 1500) // two UDP receivers' batches,
+plan.Large(2 * large)         // and the large blocks they read into
 pool, _ := plan.NewPool()
 ```
 
@@ -98,19 +98,20 @@ for _, b := range bufs[:n] {
 
 Measured on an AWS m8azn.12xlarge (AMD EPYC 9R05), Linux 7.0, Go 1.27, each
 program pinned to one core, with GOMAXPROCS=1, unless noted. Medians of three
-runs of the
-programs in `bench`, compared with wireguard-go's `tun` and `conn` packages,
-tun-rs, and Go's standard library, which reads and writes one packet at a time.
+runs (five for TUN -> UDP -> TUN) of the programs in `bench`, compared with
+wireguard-go's `tun` and `conn` packages, tun-rs, and Go's standard library,
+which reads and writes one packet at a time.
 Only wireguard-go's packet I/O is used: no benchmark runs the WireGuard
-protocol or encrypts anything.
+protocol or encrypts anything. Every UDP socket has 7 MiB buffers, as amide-io
+and wireguard-go ask for.
 
 One TCP stream through two forwarders, TUN -> UDP -> veth -> UDP -> TUN:
 
 ```
-amide-io                                38.7 Gbit/s
-wireguard-go                            24.2 Gbit/s
-tun-rs, with Rust's std UdpSocket        8.5 Gbit/s   (12.0 with 2 cores each)
-Go's standard library                    4.9 Gbit/s
+amide-io                                36.5 Gbit/s
+wireguard-go                            25.5 Gbit/s
+tun-rs, with Rust's std UdpSocket        8.7 Gbit/s   (12.1 with 2 cores each)
+Go's standard library                    5.5 Gbit/s
 ```
 
 One TCP stream through one process forwarding between two TUN devices, on
@@ -125,14 +126,14 @@ Go's standard library                    6.8 Gbit/s     8.0 Gbit/s
 ```
 
 On two cores, amide-io uses blocking reads, with each forwarding goroutine
-pinned to its core; see [TUNING.md](TUNING.md).
+pinned to its core, and GOMAXPROCS=3; see [TUNING.md](TUNING.md).
 
 UDP forwarding, 1400-byte datagrams:
 
 ```
-amide-io                                68.2 Gbit/s   6.08 Mpps
-wireguard-go                            51.1 Gbit/s   4.56 Mpps
-Go's standard library                    5.9 Gbit/s   0.53 Mpps
+amide-io                                69.0 Gbit/s   6.16 Mpps
+wireguard-go                            51.9 Gbit/s   4.63 Mpps
+Go's standard library                    6.0 Gbit/s   0.53 Mpps
 ```
 
 For reference, one TCP stream through the kernel alone reaches 115.6 Gbit/s

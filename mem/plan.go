@@ -35,18 +35,26 @@ func (p *Plan) Caches(n, batch int) {
 	}
 }
 
-// Buffers adds n buffers held at once, for packets of up to size bytes.
-// Buffers split from one block count as one. It panics if no class has room
-// for one.
+// Buffers adds n buffers held at once, for packets of up to size bytes. As
+// smaller packets take smaller classes, it adds n to every class up to the
+// one for size, so that the n fit however their sizes are mixed. Buffers
+// split from one block count as one. It panics if no class has room for size.
 func (p *Plan) Buffers(n, size int) {
 	need := p.cfg.Headroom + size + p.cfg.Tailroom
 	for i, c := range p.cfg.Classes {
+		p.counts[i] += n
 		if c.Size >= need {
-			p.counts[i] += n
 			return
 		}
 	}
 	panic(fmt.Sprintf("mem: no class has room for a %d-byte packet", size))
+}
+
+// Large adds n blocks of the largest class held at once, as GetLarge takes
+// them whatever the size of their packets; udp.ReceiveHolds reports such
+// blocks.
+func (p *Plan) Large(n int) {
+	p.counts[len(p.counts)-1] += n
 }
 
 // Counts returns the number of blocks of each class, ascending by size.

@@ -3,15 +3,21 @@
 // Command compare runs amide-io's benchmarks, bench/hop, forward, and relay,
 // with other implementations: wireguard-go's tun and conn packages (-impl wg),
 // and Go's standard library (-impl std), which reads and writes one packet at
-// a time with no offloads. Its flags match theirs, so that their run.sh
-// scripts can run it in their place:
+// a time with no offloads. tunrs holds tun-rs's.
 //
 //	compare hop -impl wg|std -a hop0 -b hop1 [-mtu 1500]
 //	compare forward -impl wg|std -tun af0 -peer host:port [-port 51900] [-mtu 1420]
 //	compare relay -impl wg|std -mode relay -port 52000 -to host:port
 //
+// Otherwise its flags match theirs. build.sh builds it and tun-rs's programs
+// into bin, with a program for each that takes only the benchmark's flags,
+// such as bin/wg-forward, so that the benchmark's run.sh can run it:
+//
+//	sudo env BIN=$PWD/bin/wg-forward ../forward/run.sh
+//
 // As bench/forward does, forward prefixes each packet with a 16-byte header,
-// and relay prints its rate every second.
+// and relay prints its rate every second. Sockets get the 7 MiB buffers that
+// amide-io and wireguard-go ask for.
 package main
 
 import (
@@ -41,11 +47,15 @@ func main() {
 	port := fs.Int("port", 51900, "UDP port to listen on")
 	to := fs.String("to", "", "relay: next hop, host:port")
 	mtu := fs.Int("mtu", 0, "TUN MTU (default 1500 for hop, 1420 for forward)")
-	fs.String("mode", "relay", "relay: only relay is supported")
-	fs.Int("lanes", 1, "relay: only 1 is supported")
+	mode := fs.String("mode", "relay", "relay: only relay is supported")
+	lanes := fs.Int("lanes", 1, "only 1 is supported")
+	fs.Int("size", 1400, "relay: datagram size, which a relay need not know")
 	fs.Parse(args)
 	if *impl != "wg" && *impl != "std" {
 		log.Fatalf("-impl %q: want wg or std", *impl)
+	}
+	if *mode != "relay" || *lanes != 1 {
+		log.Fatalf("-mode %s -lanes %d: only -mode relay with one lane is supported", *mode, *lanes)
 	}
 	switch bench {
 	case "hop":

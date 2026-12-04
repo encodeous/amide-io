@@ -7,15 +7,27 @@ import (
 )
 
 // A Class is one block size of a Pool and the number of blocks of that size.
+// Size must be a multiple of 64, the alignment of blocks.
 type Class struct {
 	Size  int
 	Count int
 }
 
+// checkClasses reports an error if a class's size is not a multiple of 64.
+func checkClasses(classes []Class) error {
+	for _, c := range classes {
+		if c.Size <= 0 || c.Size%blockAlign != 0 {
+			return fmt.Errorf("%w: class of %d bytes is not a multiple of %d", ErrInvalidSize, c.Size, blockAlign)
+		}
+	}
+	return nil
+}
+
 // PoolConfig describes a Pool.
 type PoolConfig struct {
-	// Headroom and Tailroom are kept before and after every packet, for
-	// headers and trailers added in place.
+	// Headroom and Tailroom are kept before and after the packet of every
+	// buffer the pool hands out, for headers and trailers added in place.
+	// Buffers split from one block have only their own windows.
 	Headroom int
 	Tailroom int
 	// Classes are the block sizes, each backed by its own Arena.
@@ -37,6 +49,9 @@ type Pool struct {
 func NewPool(cfg PoolConfig) (*Pool, error) {
 	if cfg.Headroom < 0 || cfg.Tailroom < 0 || len(cfg.Classes) == 0 {
 		return nil, ErrInvalidSize
+	}
+	if err := checkClasses(cfg.Classes); err != nil {
+		return nil, err
 	}
 	cfg.Classes = slices.Clone(cfg.Classes)
 	slices.SortFunc(cfg.Classes, func(a, b Class) int { return a.Size - b.Size })
@@ -155,31 +170,37 @@ func classBatch(classes []Class, i, batch int) int {
 // that free buffers others allocated and allocate none themselves, which a
 // PoolCache would leave holding free blocks. bufs must come from p.
 func (p *Pool) PutBatch(bufs []Buf) {
-	var idx [64]uint32
-	released := 0
-	for _, a := range p.arenas {
-		n := 0
-		for _, b := range bufs {
-			if b.arena != a {
-				continue
-			}
-			released++
-			if !a.unref(b.index, b.gen) {
-				continue
-			}
-			a.retire(b.index)
-			idx[n] = b.index
-			if n++; n == len(idx) {
-				a.give(idx[:n])
-				n = 0
-			}
+	// check every buffer before releasing any
+	for _, b := range bufs {
+		if !slices.Contains(p.arenas, b.arena) {
+			panic(errForeignBlock)
 		}
+	}
+	for _, a := range p.arenas {
+		putArena(a, bufs)
+	}
+}
+
+// putArena releases the buffers of bufs from a, returning the blocks freed to
+// it, even if releasing one panics: on a buffer released already, say.
+func putArena(a *Arena, bufs []Buf) {
+	var idx [64]uint32
+	n := 0
+	defer func() {
 		if n > 0 {
 			a.give(idx[:n])
 		}
-	}
-	if released != len(bufs) {
-		panic(errForeignBlock)
+	}()
+	for _, b := range bufs {
+		if b.arena != a || !a.unref(b.index, b.gen) {
+			continue
+		}
+		a.retire(b.index)
+		idx[n] = b.index
+		if n++; n == len(idx) {
+			a.give(idx[:n])
+			n = 0
+		}
 	}
 }
 
