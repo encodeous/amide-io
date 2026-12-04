@@ -227,3 +227,34 @@ func TestPoolCache(t *testing.T) {
 	defer foreign.Release()
 	mustPanic(t, "putting another pool's buffer", func() { c.Put(foreign) })
 }
+
+// Pool.Fit does what PoolCache.Fit does, through the arenas' locks.
+func TestPoolFit(t *testing.T) {
+	p := newPool(t)
+	small := p.Arenas()[0]
+
+	big, _ := p.GetLarge()
+	big.SetLen(copy(big.Bytes()[big.Headroom():], "datagram"))
+	fit, ok := p.Fit(big)
+	if !ok || fit.Cap() != small.BlockSize() || string(fit.Packet()) != "datagram" {
+		t.Fatalf("fit: ok %v cap %d %q", ok, fit.Cap(), fit.Packet())
+	}
+	kept, _ := p.Fit(fit)
+	if kept.index != fit.index {
+		t.Fatal("a fitting buffer was copied")
+	}
+	big, _ = p.GetLarge()
+	copy(big.Bytes(), "abcdef")
+	part := big.Split(2, 3)
+	big.Release()
+	fit2, _ := p.Fit(part)
+	if string(fit2.Packet()) != "cde" {
+		t.Fatalf("fit of a split: %q", fit2.Packet())
+	}
+	p.PutBatch([]Buf{kept, fit2})
+	for _, a := range p.Arenas() {
+		if a.Available() != a.Blocks() {
+			t.Fatalf("arena of %d-byte blocks: %d of %d free", a.BlockSize(), a.Available(), a.Blocks())
+		}
+	}
+}

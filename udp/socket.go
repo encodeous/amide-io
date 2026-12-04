@@ -129,6 +129,10 @@ func (e *addr) DstToString() string {
 	return e.AddrPort.String()
 }
 
+func (e *addr) DstIPPort() netip.AddrPort {
+	return e.AddrPort
+}
+
 func listenNet(network string, port int) (*net.UDPConn, int, error) {
 	conn, err := listenConfig().ListenPacket(context.Background(), network, ":"+strconv.Itoa(port))
 	if err != nil {

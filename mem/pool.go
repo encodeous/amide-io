@@ -126,6 +126,24 @@ func (p *Pool) Copy(packet []byte) (Buf, bool) {
 	return b, ok
 }
 
+// Fit is like PoolCache.Fit, with locking: it returns a buffer holding the
+// packet of b in the smallest class with room for it, releasing b. b is
+// returned as it is if it already owns a whole block of that class; otherwise
+// the packet is copied, so that a buffer held for long does not hold a large
+// block, or a block shared with other buffers. It returns false, still
+// releasing b, if no buffer is available.
+func (p *Pool) Fit(b Buf) (Buf, bool) {
+	i := p.class(b.Len())
+	if i >= 0 && b.arena == p.arenas[i] && b.Cap() == b.arena.blockSize &&
+		b.arena.refs(b.index) == 1 &&
+		b.Headroom() >= p.cfg.Headroom && b.Tailroom() >= p.cfg.Tailroom {
+		return b, true
+	}
+	out, ok := p.Copy(b.Packet())
+	b.Release()
+	return out, ok
+}
+
 // Close closes the pool's arenas. Every buffer must have been released.
 func (p *Pool) Close() error {
 	var err error

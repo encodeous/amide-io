@@ -66,6 +66,8 @@ func (c ChannelEndpoint) DstToBytes() []byte { return []byte{byte(c)} }
 
 func (c ChannelEndpoint) DstIP() netip.Addr { return netip.AddrFrom4([4]byte{127, 0, 0, 1}) }
 
+func (c ChannelEndpoint) DstIPPort() netip.AddrPort { return netip.AddrPortFrom(c.DstIP(), uint16(c)) }
+
 func (c ChannelEndpoint) SrcIP() netip.Addr { return netip.Addr{} }
 
 func (c ChannelEndpoint) SrcIfidx() int32 { return 0 }

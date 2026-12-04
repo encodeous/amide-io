@@ -94,10 +94,11 @@ type PeekLookAtSocketFd interface {
 //	dst: the remote address of a peer ("endpoint" in uapi terminology)
 //	src: the local address from which datagrams originate going to the peer
 type Endpoint interface {
-	ClearSrc()           // clears the source address
-	SrcToString() string // returns the local source address (ip:port)
-	DstToString() string // returns the destination address (ip:port)
-	DstToBytes() []byte  // used for mac2 cookie calculations
+	ClearSrc()                 // clears the source address
+	SrcToString() string       // returns the local source address (ip:port)
+	DstToString() string       // returns the destination address (ip:port)
+	DstIPPort() netip.AddrPort // returns the destination address without allocating
+	DstToBytes() []byte        // used for mac2 cookie calculations
 	DstIP() netip.Addr
 	SrcIP() netip.Addr
 	SrcIfidx() int32 // index of the local interface packets arrive on, or 0
@@ -149,4 +150,13 @@ func (fn ReceiveFunc) PrettyName() string {
 		return "v6"
 	}
 	return name
+}
+
+// StickySockets reports whether s keeps sticky source addresses in the
+// Endpoints it receives: whether it is a platform socket, rather than a test
+// or custom one, on a platform that supports them. A source stays in use until
+// cleared with ClearSrc, such as after the routes change.
+func StickySockets(s Socket) bool {
+	_, ok := s.(*socket)
+	return SupportsStickySockets && ok
 }

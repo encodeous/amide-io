@@ -144,6 +144,10 @@ func (e *rioAddr) DstIP() netip.Addr {
 	return netip.Addr{}
 }
 
+func (e *rioAddr) DstIPPort() netip.AddrPort {
+	return netip.AddrPortFrom(e.DstIP(), binary.BigEndian.Uint16(e.data[0:2]))
+}
+
 func (e *rioAddr) SrcIfidx() int32 { return 0 } // not supported
 
 func (e *rioAddr) SrcIP() netip.Addr {
