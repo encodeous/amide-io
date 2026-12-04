@@ -13,5 +13,6 @@ go.work.sum
 coverage.*
 
 
-examples/forward/forward
-examples/relay/relay
+bench/forward/forward
+bench/relay/relay
+bench/hop/hop

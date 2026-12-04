@@ -128,14 +128,59 @@ type PoolCache struct {
 	caches []*Cache
 }
 
-// NewCache returns a PoolCache that moves batch blocks at a time to and from
-// each arena.
+// NewCache returns a PoolCache that moves batch blocks of the smallest class at
+// a time to and from its arena, and of each larger class as many as hold about
+// as many bytes: the cache holds at most 2*ClassBatch(i, batch) free blocks of
+// class i.
 func (p *Pool) NewCache(batch int) *PoolCache {
 	c := &PoolCache{pool: p, caches: make([]*Cache, len(p.arenas))}
 	for i, a := range p.arenas {
-		c.caches[i] = a.NewCache(batch)
+		c.caches[i] = a.NewCache(classBatch(p.cfg.Classes, i, batch))
 	}
 	return c
+}
+
+// ClassBatch returns the number of blocks of class i, ascending by size, that
+// a PoolCache of batch moves at a time.
+func (p *Pool) ClassBatch(i, batch int) int { return classBatch(p.cfg.Classes, i, batch) }
+
+// classBatch returns the blocks of classes[i] holding about as many bytes as
+// batch blocks of classes[0]. classes is sorted by size.
+func classBatch(classes []Class, i, batch int) int {
+	return max(1, batch*classes[0].Size/classes[i].Size)
+}
+
+// PutBatch releases bufs, returning the blocks freed to their arenas, once per
+// arena rather than once per block, and holding none. It is for goroutines
+// that free buffers others allocated and allocate none themselves, which a
+// PoolCache would leave holding free blocks. bufs must come from p.
+func (p *Pool) PutBatch(bufs []Buf) {
+	var idx [64]uint32
+	released := 0
+	for _, a := range p.arenas {
+		n := 0
+		for _, b := range bufs {
+			if b.arena != a {
+				continue
+			}
+			released++
+			if !a.unref(b.index, b.gen) {
+				continue
+			}
+			a.retire(b.index)
+			idx[n] = b.index
+			if n++; n == len(idx) {
+				a.give(idx[:n])
+				n = 0
+			}
+		}
+		if n > 0 {
+			a.give(idx[:n])
+		}
+	}
+	if released != len(bufs) {
+		panic(errForeignBlock)
+	}
 }
 
 // Get is like Pool.Get, without locking.

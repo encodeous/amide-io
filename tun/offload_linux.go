@@ -12,7 +12,6 @@ import (
 	"io"
 	"unsafe"
 
-	"github.com/encodeous/amide-io/udp"
 	"golang.org/x/sys/unix"
 )
 
@@ -67,19 +66,11 @@ type tcpFlowKey struct {
 
 // tcpGROTable holds flow and coalescing information for the purposes of TCP GRO.
 type tcpGROTable struct {
-	itemsByFlow map[tcpFlowKey][]tcpGROItem
-	itemsPool   [][]tcpGROItem
+	flowTable[tcpFlowKey, tcpGROItem]
 }
 
 func newTCPGROTable() *tcpGROTable {
-	t := &tcpGROTable{
-		itemsByFlow: make(map[tcpFlowKey][]tcpGROItem, udp.IdealBatchSize),
-		itemsPool:   make([][]tcpGROItem, udp.IdealBatchSize),
-	}
-	for i := range t.itemsPool {
-		t.itemsPool[i] = make([]tcpGROItem, 0, udp.IdealBatchSize)
-	}
-	return t
+	return &tcpGROTable{newFlowTable[tcpFlowKey, tcpGROItem]()}
 }
 
 func newTCPFlowKey(pkt []byte, srcAddrOffset, dstAddrOffset, tcphOffset int) tcpFlowKey {
@@ -99,19 +90,28 @@ func newTCPFlowKey(pkt []byte, srcAddrOffset, dstAddrOffset, tcphOffset int) tcp
 // is found.
 func (t *tcpGROTable) lookupOrInsert(pkt []byte, srcAddrOffset, dstAddrOffset, tcphOffset, tcphLen, bufsIndex int) ([]tcpGROItem, bool) {
 	key := newTCPFlowKey(pkt, srcAddrOffset, dstAddrOffset, tcphOffset)
-	items, ok := t.itemsByFlow[key]
-	if ok {
-		return items, ok
+	h := key.hash()
+	if f := t.find(key, h); f != nil {
+		return f.items, true
 	}
-	// TODO: insert() performs another map lookup. This could be rearranged to avoid.
-	t.insert(pkt, srcAddrOffset, dstAddrOffset, tcphOffset, tcphLen, bufsIndex)
+	f := t.add(key, h)
+	f.items = append(f.items, newTCPGROItem(key, pkt, tcphOffset, tcphLen, bufsIndex))
 	return nil, false
 }
 
 // insert an item in the table for the provided packet and packet metadata.
 func (t *tcpGROTable) insert(pkt []byte, srcAddrOffset, dstAddrOffset, tcphOffset, tcphLen, bufsIndex int) {
 	key := newTCPFlowKey(pkt, srcAddrOffset, dstAddrOffset, tcphOffset)
-	item := tcpGROItem{
+	h := key.hash()
+	f := t.find(key, h)
+	if f == nil {
+		f = t.add(key, h)
+	}
+	f.items = append(f.items, newTCPGROItem(key, pkt, tcphOffset, tcphLen, bufsIndex))
+}
+
+func newTCPGROItem(key tcpFlowKey, pkt []byte, tcphOffset, tcphLen, bufsIndex int) tcpGROItem {
+	return tcpGROItem{
 		key:       key,
 		bufsIndex: uint16(bufsIndex),
 		gsoSize:   uint16(len(pkt[tcphOffset+tcphLen:])),
@@ -120,23 +120,15 @@ func (t *tcpGROTable) insert(pkt []byte, srcAddrOffset, dstAddrOffset, tcphOffse
 		sentSeq:   binary.BigEndian.Uint32(pkt[tcphOffset+4:]),
 		pshSet:    pkt[tcphOffset+tcpFlagsOffset]&tcpFlagPSH != 0,
 	}
-	items, ok := t.itemsByFlow[key]
-	if !ok {
-		items = t.newItems()
-	}
-	items = append(items, item)
-	t.itemsByFlow[key] = items
 }
 
 func (t *tcpGROTable) updateAt(item tcpGROItem, i int) {
-	items, _ := t.itemsByFlow[item.key]
-	items[i] = item
+	t.find(item.key, item.key.hash()).items[i] = item
 }
 
 func (t *tcpGROTable) deleteAt(key tcpFlowKey, i int) {
-	items, _ := t.itemsByFlow[key]
-	items = append(items[:i], items[i+1:]...)
-	t.itemsByFlow[key] = items
+	f := t.find(key, key.hash())
+	f.items = append(f.items[:i], f.items[i+1:]...)
 }
 
 // tcpGROItem represents bookkeeping data for a TCP packet during the lifetime
@@ -152,20 +144,6 @@ type tcpGROItem struct {
 	pshSet    bool   // psh flag is set
 }
 
-func (t *tcpGROTable) newItems() []tcpGROItem {
-	var items []tcpGROItem
-	items, t.itemsPool = t.itemsPool[len(t.itemsPool)-1], t.itemsPool[:len(t.itemsPool)-1]
-	return items
-}
-
-func (t *tcpGROTable) reset() {
-	for k, items := range t.itemsByFlow {
-		items = items[:0]
-		t.itemsPool = append(t.itemsPool, items)
-		delete(t.itemsByFlow, k)
-	}
-}
-
 // udpFlowKey represents the key for a UDP flow.
 type udpFlowKey struct {
 	srcAddr, dstAddr [16]byte
@@ -175,19 +153,11 @@ type udpFlowKey struct {
 
 // udpGROTable holds flow and coalescing information for the purposes of UDP GRO.
 type udpGROTable struct {
-	itemsByFlow map[udpFlowKey][]udpGROItem
-	itemsPool   [][]udpGROItem
+	flowTable[udpFlowKey, udpGROItem]
 }
 
 func newUDPGROTable() *udpGROTable {
-	u := &udpGROTable{
-		itemsByFlow: make(map[udpFlowKey][]udpGROItem, udp.IdealBatchSize),
-		itemsPool:   make([][]udpGROItem, udp.IdealBatchSize),
-	}
-	for i := range u.itemsPool {
-		u.itemsPool[i] = make([]udpGROItem, 0, udp.IdealBatchSize)
-	}
-	return u
+	return &udpGROTable{newFlowTable[udpFlowKey, udpGROItem]()}
 }
 
 func newUDPFlowKey(pkt []byte, srcAddrOffset, dstAddrOffset, udphOffset int) udpFlowKey {
@@ -206,36 +176,38 @@ func newUDPFlowKey(pkt []byte, srcAddrOffset, dstAddrOffset, udphOffset int) udp
 // is found.
 func (u *udpGROTable) lookupOrInsert(pkt []byte, srcAddrOffset, dstAddrOffset, udphOffset, bufsIndex int) ([]udpGROItem, bool) {
 	key := newUDPFlowKey(pkt, srcAddrOffset, dstAddrOffset, udphOffset)
-	items, ok := u.itemsByFlow[key]
-	if ok {
-		return items, ok
+	h := key.hash()
+	if f := u.find(key, h); f != nil {
+		return f.items, true
 	}
-	// TODO: insert() performs another map lookup. This could be rearranged to avoid.
-	u.insert(pkt, srcAddrOffset, dstAddrOffset, udphOffset, bufsIndex, false)
+	f := u.add(key, h)
+	f.items = append(f.items, newUDPGROItem(key, pkt, udphOffset, bufsIndex, false))
 	return nil, false
 }
 
 // insert an item in the table for the provided packet and packet metadata.
 func (u *udpGROTable) insert(pkt []byte, srcAddrOffset, dstAddrOffset, udphOffset, bufsIndex int, cSumKnownInvalid bool) {
 	key := newUDPFlowKey(pkt, srcAddrOffset, dstAddrOffset, udphOffset)
-	item := udpGROItem{
+	h := key.hash()
+	f := u.find(key, h)
+	if f == nil {
+		f = u.add(key, h)
+	}
+	f.items = append(f.items, newUDPGROItem(key, pkt, udphOffset, bufsIndex, cSumKnownInvalid))
+}
+
+func newUDPGROItem(key udpFlowKey, pkt []byte, udphOffset, bufsIndex int, cSumKnownInvalid bool) udpGROItem {
+	return udpGROItem{
 		key:              key,
 		bufsIndex:        uint16(bufsIndex),
 		gsoSize:          uint16(len(pkt[udphOffset+udphLen:])),
 		iphLen:           uint8(udphOffset),
 		cSumKnownInvalid: cSumKnownInvalid,
 	}
-	items, ok := u.itemsByFlow[key]
-	if !ok {
-		items = u.newItems()
-	}
-	items = append(items, item)
-	u.itemsByFlow[key] = items
 }
 
 func (u *udpGROTable) updateAt(item udpGROItem, i int) {
-	items, _ := u.itemsByFlow[item.key]
-	items[i] = item
+	u.find(item.key, item.key.hash()).items[i] = item
 }
 
 // udpGROItem represents bookkeeping data for a UDP packet during the lifetime
@@ -247,20 +219,6 @@ type udpGROItem struct {
 	gsoSize          uint16 // payload size
 	iphLen           uint8  // ip header len
 	cSumKnownInvalid bool   // UDP header checksum validity; a false value DOES NOT imply valid, just unknown.
-}
-
-func (u *udpGROTable) newItems() []udpGROItem {
-	var items []udpGROItem
-	items, u.itemsPool = u.itemsPool[len(u.itemsPool)-1], u.itemsPool[:len(u.itemsPool)-1]
-	return items
-}
-
-func (u *udpGROTable) reset() {
-	for k, items := range u.itemsByFlow {
-		items = items[:0]
-		u.itemsPool = append(u.itemsPool, items)
-		delete(u.itemsByFlow, k)
-	}
 }
 
 // canCoalesce represents the outcome of checking if two TCP packets are
@@ -659,8 +617,8 @@ func tcpGRO(bufs [][]byte, offset int, pktI int, table *tcpGROTable, isV6 bool, 
 // applyTCPCoalesceAccounting updates bufs to account for coalescing based on the
 // metadata found in table.
 func applyTCPCoalesceAccounting(bufs [][]byte, offset int, table *tcpGROTable, g *groBatch) error {
-	for _, items := range table.itemsByFlow {
-		for _, item := range items {
+	for _, f := range table.flows {
+		for _, item := range f.items {
 			if item.numMerged > 0 {
 				hdr := virtioNetHdr{
 					flags:      unix.VIRTIO_NET_HDR_F_NEEDS_CSUM, // this turns into CHECKSUM_PARTIAL in the skb
@@ -714,8 +672,8 @@ func applyTCPCoalesceAccounting(bufs [][]byte, offset int, table *tcpGROTable, g
 // applyUDPCoalesceAccounting updates bufs to account for coalescing based on the
 // metadata found in table.
 func applyUDPCoalesceAccounting(bufs [][]byte, offset int, table *udpGROTable, g *groBatch) error {
-	for _, items := range table.itemsByFlow {
-		for _, item := range items {
+	for _, f := range table.flows {
+		for _, item := range f.items {
 			if item.numMerged > 0 {
 				hdr := virtioNetHdr{
 					flags:      unix.VIRTIO_NET_HDR_F_NEEDS_CSUM, // this turns into CHECKSUM_PARTIAL in the skb
@@ -948,6 +906,8 @@ func gsoSplit(in []byte, hdr virtioNetHdr, outBuffs [][]byte, sizes []int, outOf
 	} else {
 		protocol = unix.IPPROTO_UDP
 	}
+	// the part of the pseudo-header that every segment shares
+	pseudoNoFold := addrsChecksumNoFold(in[srcAddrOffset:srcAddrOffset+addrLen], in[srcAddrOffset+addrLen:srcAddrOffset+addrLen*2]) + uint64(protocol)
 	nextSegmentDataAt := int(hdr.hdrLen)
 	i := 0
 	for ; nextSegmentDataAt < len(in); i++ {
@@ -1004,7 +964,7 @@ func gsoSplit(in []byte, hdr virtioNetHdr, outBuffs [][]byte, sizes []int, outOf
 		// transport checksum
 		transportHeaderLen := int(hdr.hdrLen - hdr.csumStart)
 		lenForPseudo := uint16(transportHeaderLen + segmentDataLen)
-		transportCSumNoFold := pseudoHeaderChecksumNoFold(protocol, in[srcAddrOffset:srcAddrOffset+addrLen], in[srcAddrOffset+addrLen:srcAddrOffset+addrLen*2], lenForPseudo)
+		transportCSumNoFold := pseudoNoFold + uint64(lenForPseudo)
 		transportCSum := ^checksum(out[hdr.csumStart:totalLen], transportCSumNoFold)
 		binary.BigEndian.PutUint16(out[hdr.csumStart+hdr.csumOffset:], transportCSum)
 

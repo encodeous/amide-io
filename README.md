@@ -38,6 +38,26 @@ fmt.Println(string(b.Packet()))
 c.Put(b)
 ```
 
+Rather than choose the counts, size a pool with a `mem.Plan` for what its
+users hold at most. A planned pool never runs out while they stay within it.
+
+```go
+plan := mem.NewPlan(mem.PoolConfig{
+	Headroom: 32,
+	Tailroom: 32,
+	Classes:  []mem.Class{{Size: 2048}, {Size: 65 << 10}},
+})
+plan.Caches(3, 64)      // three goroutines, each with a cache of 64
+plan.Buffers(128, 1500) // a TUN reader's batch, held until it is sent
+packets, large := udp.ReceiveHolds(128)
+plan.Buffers(2*packets, 1500)  // two UDP receivers' batches,
+plan.Buffers(2*large, 64<<10) // and the blocks they read into
+pool, _ := plan.NewPool()
+```
+
+A goroutine that only frees buffers others allocated releases them with
+`pool.PutBatch`, rather than through a cache of its own.
+
 Read packets from a TUN device:
 
 ```go
@@ -71,37 +91,62 @@ for _, b := range bufs[:n] {
 }
 ```
 
-`examples/forward` is a complete TUN-to-UDP forwarder.
+`bench/forward` is a complete TUN-to-UDP forwarder. See
+[TUNING.md](TUNING.md) for how to run amide-io fast.
 
 ## Performance
 
-Measured on an AMD Ryzen 9 7900X, Linux 7.0, Go 1.26, each process pinned to
-one core with GOMAXPROCS=1.
+Measured on an AWS m8azn.12xlarge (AMD EPYC 9R05), Linux 7.0, Go 1.27, each
+program pinned to one core, with GOMAXPROCS=1, unless noted. Medians of three
+runs of the
+programs in `bench`, compared with wireguard-go's `tun` and `conn` packages,
+tun-rs, and Go's standard library, which reads and writes one packet at a time.
+Only wireguard-go's packet I/O is used: no benchmark runs the WireGuard
+protocol or encrypts anything.
 
-End to end, one TCP stream through two `examples/forward` instances
-(TUN -> UDP -> veth -> UDP -> TUN):
-
-```
-amide-io                                15.3 Gbit/s
-copying received packets                14.4 Gbit/s
-```
-
-UDP send and receive over loopback, per datagram.
+One TCP stream through two forwarders, TUN -> UDP -> veth -> UDP -> TUN:
 
 ```
-1 x 1400 bytes     5.7 us
-8 x 1400 bytes     835 ns
-64 x 1400 bytes    270 ns
-64 x 200 bytes     151 ns
+amide-io                                38.7 Gbit/s
+wireguard-go                            24.2 Gbit/s
+tun-rs, with Rust's std UdpSocket        8.5 Gbit/s   (12.0 with 2 cores each)
+Go's standard library                    4.9 Gbit/s
 ```
+
+One TCP stream through one process forwarding between two TUN devices, on
+one core, and on two, one per direction:
+
+```
+                                        1 core         2 cores
+amide-io                                41.8 Gbit/s    45.6 Gbit/s
+tun-rs                                  38.0 Gbit/s    44.9 Gbit/s
+wireguard-go                            30.2 Gbit/s    32.2 Gbit/s
+Go's standard library                    6.8 Gbit/s     8.0 Gbit/s
+```
+
+On two cores, amide-io uses blocking reads, with each forwarding goroutine
+pinned to its core; see [TUNING.md](TUNING.md).
+
+UDP forwarding, 1400-byte datagrams:
+
+```
+amide-io                                68.2 Gbit/s   6.08 Mpps
+wireguard-go                            51.1 Gbit/s   4.56 Mpps
+Go's standard library                    5.9 Gbit/s   0.53 Mpps
+```
+
+For reference, one TCP stream through the kernel alone reaches 115.6 Gbit/s
+over loopback, and 125.6 Gbit/s over veth.
 
 Allocating and freeing a buffer, per buffer:
 
 ```
                                            mem      sync.Pool
-one goroutine                              6.2 ns     8.2 ns
-allocate on one goroutine, free elsewhere  7.9 ns    14.6 ns
+one goroutine                              11.2 ns    8.2 ns
+allocate on one goroutine, free elsewhere  11.7 ns   17.8 ns
 ```
+
+`bench/compare` runs the other implementations in `bench`'s scripts.
 
 ## Credits
 

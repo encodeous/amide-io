@@ -1,0 +1,24 @@
+[package]
+name = "compare-tunrs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# tun-rs in amide-io's benchmarks; see ../main.go.
+
+[dependencies]
+tun-rs = "2.8"
+bytes = "1"
+libc = "0.2"
+
+[[bin]]
+name = "hop"
+path = "src/hop.rs"
+
+[[bin]]
+name = "forward"
+path = "src/forward.rs"
+
+[profile.release]
+codegen-units = 1
+lto = true

@@ -5,13 +5,33 @@ import (
 	"math/bits"
 )
 
-// TODO: Explore SIMD and/or other assembly optimizations.
+// addFold returns the ones' complement sum of ac and x.
+func addFold(ac, x uint64) uint64 {
+	ac, carry := bits.Add64(ac, x, 0)
+	return ac + carry
+}
+
+// littleEndian reports whether the machine is little-endian.
+var littleEndian = binary.NativeEndian.Uint16([]byte{1, 0}) == 1
+
+// swapBigNative converts a sum between big-endian and native byte order.
+func swapBigNative(x uint64) uint64 {
+	if littleEndian {
+		return bits.ReverseBytes64(x)
+	}
+	return x
+}
+
+// checksumNoFold returns the ones' complement sum of b added to initial,
+// unfolded. Sums are of big-endian 16-bit words; the loops add native-order
+// words, converting initial and the result.
 func checksumNoFold(b []byte, initial uint64) uint64 {
-	tmp := make([]byte, 8)
-	binary.NativeEndian.PutUint64(tmp, initial)
-	ac := binary.BigEndian.Uint64(tmp)
+	ac := swapBigNative(initial)
 	var carry uint64
 
+	if len(b) >= sumVectorMin {
+		ac, b = sumVector(b, ac)
+	}
 	for len(b) >= 128 {
 		ac, carry = bits.Add64(ac, binary.NativeEndian.Uint64(b[:8]), 0)
 		ac, carry = bits.Add64(ac, binary.NativeEndian.Uint64(b[8:16]), carry)
@@ -74,13 +94,14 @@ func checksumNoFold(b []byte, initial uint64) uint64 {
 		b = b[2:]
 	}
 	if len(b) == 1 {
-		tmp := binary.NativeEndian.Uint16([]byte{b[0], 0})
-		ac, carry = bits.Add64(ac, uint64(tmp), 0)
+		last := uint64(b[0]) // the high byte of a big-endian word
+		if !littleEndian {
+			last <<= 8
+		}
+		ac, carry = bits.Add64(ac, last, 0)
 		ac += carry
 	}
-
-	binary.NativeEndian.PutUint64(tmp, ac)
-	return binary.BigEndian.Uint64(tmp)
+	return swapBigNative(ac)
 }
 
 func checksum(b []byte, initial uint64) uint16 {
@@ -92,11 +113,22 @@ func checksum(b []byte, initial uint64) uint16 {
 	return uint16(ac)
 }
 
+// pseudoHeaderChecksumNoFold returns the unfolded sum of a TCP or UDP
+// pseudo-header.
 func pseudoHeaderChecksumNoFold(protocol uint8, srcAddr, dstAddr []byte, totalLen uint16) uint64 {
-	sum := checksumNoFold(srcAddr, 0)
-	sum = checksumNoFold(dstAddr, sum)
-	sum = checksumNoFold([]byte{0, protocol}, sum)
-	tmp := make([]byte, 2)
-	binary.BigEndian.PutUint16(tmp, totalLen)
-	return checksumNoFold(tmp, sum)
+	return addrsChecksumNoFold(srcAddr, dstAddr) + uint64(protocol) + uint64(totalLen)
+}
+
+// addrsChecksumNoFold returns the unfolded sum of two IPv4 or two IPv6
+// addresses: the part of a pseudo-header shared by the segments of a packet.
+// It adds big-endian 32-bit words, which cannot overflow 64 bits.
+func addrsChecksumNoFold(srcAddr, dstAddr []byte) uint64 {
+	var sum uint64
+	for ; len(srcAddr) >= 4; srcAddr = srcAddr[4:] {
+		sum += uint64(binary.BigEndian.Uint32(srcAddr))
+	}
+	for ; len(dstAddr) >= 4; dstAddr = dstAddr[4:] {
+		sum += uint64(binary.BigEndian.Uint32(dstAddr))
+	}
+	return sum
 }

@@ -31,18 +31,34 @@ import (
 	"github.com/encodeous/amide-io/udp"
 )
 
+// cacheBatch is the batch of each goroutine's mem.PoolCache, and genBatch the
+// number of datagrams the generator sends at a time.
+const (
+	cacheBatch = 128
+	genBatch   = 64
+)
+
 func main() {
 	mode := flag.String("mode", "", "gen, relay, or sink")
 	port := flag.Int("port", 52000, "UDP port to listen on; lane i uses port+i")
 	to := flag.String("to", "", "next hop, host:port; lane i sends to port+i")
 	lanes := flag.Int("lanes", 1, "number of parallel lanes")
-	size := flag.Int("size", 1400, "datagram size, for gen")
+	size := flag.Int("size", 1400, "datagram size: sent by gen, expected by relay and sink")
 	flag.Parse()
 
-	pool, err := mem.NewPool(mem.PoolConfig{Headroom: 32, Tailroom: 32, Classes: []mem.Class{
-		{Size: 2048, Count: 8192 * *lanes},
-		{Size: 1<<16 + 128, Count: 512 * *lanes},
+	// size the pool for what each lane's goroutines hold at most: the
+	// generator its batch, forever; each receiver its batch and read blocks
+	plan := mem.NewPlan(mem.PoolConfig{Headroom: 32, Tailroom: 32, Classes: []mem.Class{
+		{Size: 2048},
+		{Size: 1<<16 + 128},
 	}})
+	receivers := 2 * *lanes // IPv4 and IPv6
+	plan.Caches(*lanes+receivers, cacheBatch)
+	plan.Buffers(*lanes*genBatch, *size)
+	rxPackets, rxLarge := udp.ReceiveHolds(udp.IdealBatchSize)
+	plan.Buffers(receivers*rxPackets, *size)
+	plan.Buffers(receivers*rxLarge, 1<<16)
+	pool, err := plan.NewPool()
 	if err != nil {
 		log.Fatalf("pool: %v", err)
 	}
@@ -99,8 +115,8 @@ func main() {
 
 // generate sends batches of datagrams to ep as fast as the socket takes them.
 func generate(sock udp.Socket, ep udp.Endpoint, pool *mem.Pool, size int, packets, bytes *atomic.Uint64) {
-	c := pool.NewCache(64)
-	bufs := make([]mem.Buf, 64)
+	c := pool.NewCache(cacheBatch)
+	bufs := make([]mem.Buf, genBatch)
 	for i := range bufs {
 		b, ok := c.Get(size)
 		if !ok {
@@ -124,7 +140,7 @@ func generate(sock udp.Socket, ep udp.Endpoint, pool *mem.Pool, size int, packet
 // forward receives datagrams with fn and, if sock is not nil, sends them on
 // to ep; either way it counts them and releases them.
 func forward(fn udp.ReceiveFunc, sock udp.Socket, ep udp.Endpoint, pool *mem.Pool, packets, bytes *atomic.Uint64) {
-	c := pool.NewCache(128)
+	c := pool.NewCache(cacheBatch)
 	bufs := make([]mem.Buf, udp.IdealBatchSize)
 	eps := make([]udp.Endpoint, udp.IdealBatchSize)
 	for {

@@ -41,6 +41,9 @@ import (
 // headerLen is the length of the header each datagram carries.
 const headerLen = 16
 
+// cacheBatch is the batch of each goroutine's mem.PoolCache.
+const cacheBatch = 128
+
 // replayWindow is how far behind the newest nonce a packet may arrive before
 // WireGuard rejects it as a replay (wireguard-go's window).
 const replayWindow = 8128
@@ -64,10 +67,23 @@ func main() {
 	if err != nil {
 		log.Fatalf("tun: %v", err)
 	}
-	pool, err := mem.NewPool(mem.PoolConfig{Headroom: 32, Tailroom: 32, Classes: []mem.Class{
-		{Size: 2048, Count: 8192 * *lanes},
-		{Size: 1<<16 + 128, Count: 512 * *lanes},
+	// size the pool for what each lane's goroutines hold at most: the TUN
+	// reader its batch, until sent; each receiver its batch and read blocks,
+	// until written to the TUN, with -rxcopy a large buffer per packet too
+	plan := mem.NewPlan(mem.PoolConfig{Headroom: 32, Tailroom: 32, Classes: []mem.Class{
+		{Size: 2048},
+		{Size: 1<<16 + 128},
 	}})
+	receivers := 2 * *lanes // IPv4 and IPv6
+	plan.Caches(*lanes+receivers, cacheBatch)
+	plan.Buffers(*lanes*devs[0].BatchSize(), *mtu)
+	rxPackets, rxLarge := udp.ReceiveHolds(udp.IdealBatchSize)
+	plan.Buffers(receivers*rxPackets, *mtu+headerLen)
+	plan.Buffers(receivers*rxLarge, 1<<16)
+	if *rxcopy {
+		plan.Buffers(receivers*rxPackets, 1<<16)
+	}
+	pool, err := plan.NewPool()
 	if err != nil {
 		log.Fatalf("pool: %v", err)
 	}
@@ -133,7 +149,7 @@ func createTUN(name string, mtu, lanes int) ([]tun.Device, error) {
 }
 
 func tunToUDP(dev tun.Device, sock udp.Socket, ep udp.Endpoint, pool *mem.Pool, nonce *atomic.Uint64, sendMu *sync.Mutex) {
-	c := pool.NewCache(128)
+	c := pool.NewCache(cacheBatch)
 	bufs := make([]mem.Buf, dev.BatchSize())
 	for {
 		n, err := dev.Read(c, bufs)
@@ -171,7 +187,7 @@ func tunToUDP(dev tun.Device, sock udp.Socket, ep udp.Endpoint, pool *mem.Pool, 
 }
 
 func udpToTUN(fn udp.ReceiveFunc, dev tun.Device, pool *mem.Pool, rxcopy bool, stats *replayStats) {
-	c := pool.NewCache(128)
+	c := pool.NewCache(cacheBatch)
 	bufs := make([]mem.Buf, udp.IdealBatchSize)
 	eps := make([]udp.Endpoint, udp.IdealBatchSize)
 	out := make([]mem.Buf, 0, udp.IdealBatchSize)

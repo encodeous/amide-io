@@ -49,8 +49,21 @@ type NativeTun struct {
 	nameCache string    // name of interface
 	nameErr   error
 
-	readOpMu sync.Mutex                    // readOpMu guards readBuff
+	readOpMu sync.Mutex                    // readOpMu guards readBuff and the reader fields
 	readBuff [virtioNetHdrLen + 65535]byte // if vnetHdr every read() is prefixed by virtioNetHdr
+
+	// With blocking, reads wait in poll(2) rather than Go's poller, which the
+	// kernel wakes directly; Close signals cancelFd to wake them. See
+	// SetBlockingReads.
+	hasReader bool
+	blocking  bool
+	rawConn   syscall.RawConn
+	rawRead   func(fd uintptr) bool // tun.readWait
+	rawBuf    []byte                // readWait's buffer and results
+	rawN      int
+	rawErr    error
+	cancelFd  int // an eventfd
+	pollFds   [2]unix.PollFd
 
 	writeOpMu   sync.Mutex // writeOpMu guards toWrite, tcpGROTable
 	toWrite     []int
@@ -548,6 +561,10 @@ func (tun *NativeTun) handleVirtioRead(in []byte, c *mem.PoolCache, bufs []mem.B
 func (tun *NativeTun) Read(c *mem.PoolCache, bufs []mem.Buf) (int, error) {
 	tun.readOpMu.Lock()
 	defer tun.readOpMu.Unlock()
+	if tun.closed.Load() {
+		// before tun.errors, where closing the listeners reports errors
+		return 0, os.ErrClosed
+	}
 	select {
 	case err := <-tun.errors:
 		return 0, err
@@ -556,7 +573,7 @@ func (tun *NativeTun) Read(c *mem.PoolCache, bufs []mem.Buf) (int, error) {
 		if !tun.vnetHdr {
 			readInto = readInto[virtioNetHdrLen:]
 		}
-		n, err := tun.tunFile.Read(readInto)
+		n, err := tun.read(readInto)
 		if errors.Is(err, syscall.EBADFD) {
 			err = os.ErrClosed
 		}
@@ -575,6 +592,100 @@ func (tun *NativeTun) Read(c *mem.PoolCache, bufs []mem.Buf) (int, error) {
 	}
 }
 
+// SetBlockingReads sets whether a read that finds no packet waits in poll(2),
+// on its thread, rather than in Go's poller, parking its goroutine. In poll,
+// the kernel wakes the reading thread itself, without another thread seeing
+// the device ready and scheduling the goroutine again, which is faster; but
+// the thread keeps its Go processor while it waits, from the goroutines that
+// need it, until the runtime takes it back.
+//
+// Block only in a goroutine that has a core of its own: one pinned to a core,
+// with GOMAXPROCS above the number of such goroutines. Sharing a core with
+// other goroutines, blocking reads are markedly slower.
+func (tun *NativeTun) SetBlockingReads(on bool) error {
+	tun.readOpMu.Lock()
+	defer tun.readOpMu.Unlock()
+	if on && !tun.hasReader {
+		return errors.New("tun: blocking reads are not supported on this device")
+	}
+	tun.blocking = on
+	return nil
+}
+
+// initReader prepares reads that wait in poll(2); see SetBlockingReads.
+func (tun *NativeTun) initReader() error {
+	var err error
+	tun.rawConn, err = tun.tunFile.SyscallConn()
+	if err != nil {
+		return err
+	}
+	tun.cancelFd, err = unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+	if err != nil {
+		return os.NewSyscallError("eventfd", err)
+	}
+	tun.pollFds[1] = unix.PollFd{Fd: int32(tun.cancelFd), Events: unix.POLLIN}
+	tun.rawRead = tun.readWait // made once, so that reads do not allocate it
+	tun.hasReader = true
+	return nil
+}
+
+// read reads one packet into b. With blocking reads, see readWait. Called
+// with readOpMu held.
+func (tun *NativeTun) read(b []byte) (int, error) {
+	if !tun.hasReader || !tun.blocking {
+		return tun.tunFile.Read(b)
+	}
+	tun.rawBuf = b
+	err := tun.rawConn.Read(tun.rawRead)
+	n, rerr := tun.rawN, tun.rawErr
+	tun.rawBuf, tun.rawErr = nil, nil
+	if err != nil {
+		return 0, err
+	}
+	return n, rerr
+}
+
+// readWait reads a packet from fd into tun.rawBuf, setting tun.rawN and
+// tun.rawErr. The descriptor is non-blocking: when it has no packet, readWait
+// waits in poll(2) until it does, or until Close signals cancelFd. It runs
+// within RawConn.Read, so that Close cannot release the descriptor's number
+// while it uses it.
+func (tun *NativeTun) readWait(fd uintptr) bool {
+	tun.pollFds[0] = unix.PollFd{Fd: int32(fd), Events: unix.POLLIN}
+	for {
+		if tun.closed.Load() {
+			tun.rawN, tun.rawErr = 0, os.ErrClosed
+			return true
+		}
+		n, err := unix.Read(int(fd), tun.rawBuf)
+		switch err {
+		case nil:
+			tun.rawN, tun.rawErr = n, nil
+			return true
+		case unix.EINTR:
+			continue
+		case unix.EAGAIN:
+		default:
+			tun.rawN, tun.rawErr = 0, &os.PathError{Op: "read", Path: tun.tunFile.Name(), Err: err}
+			return true
+		}
+		for {
+			_, err = unix.Poll(tun.pollFds[:], -1)
+			if err != unix.EINTR {
+				break
+			}
+		}
+		if err != nil {
+			tun.rawN, tun.rawErr = 0, os.NewSyscallError("poll", err)
+			return true
+		}
+		if tun.pollFds[1].Revents != 0 {
+			tun.rawN, tun.rawErr = 0, os.ErrClosed
+			return true
+		}
+	}
+}
+
 func (tun *NativeTun) Events() <-chan Event {
 	return tun.events
 }
@@ -583,6 +694,12 @@ func (tun *NativeTun) Close() error {
 	var err1, err2 error
 	tun.closeOnce.Do(func() {
 		tun.closed.Store(true)
+		if tun.hasReader {
+			// wake a read waiting in poll; the eventfd stays readable, so
+			// that later reads return at once
+			one := [8]byte{1}
+			unix.Write(tun.cancelFd, one[:])
+		}
 		if tun.statusListenersShutdown != nil {
 			close(tun.statusListenersShutdown)
 			if tun.netlinkCancel != nil {
@@ -591,7 +708,16 @@ func (tun *NativeTun) Close() error {
 		} else if tun.events != nil {
 			close(tun.events)
 		}
+		// wakes a read waiting in Go's poller; a blocking read keeps the
+		// descriptor open until it returns
 		err2 = tun.tunFile.Close()
+		if tun.hasReader {
+			// every read returns now: wait for them, as they poll cancelFd
+			tun.readOpMu.Lock()
+			unix.Close(tun.cancelFd)
+			tun.hasReader = false
+			tun.readOpMu.Unlock()
+		}
 	})
 	if err1 != nil {
 		return err1
@@ -645,7 +771,10 @@ func (tun *NativeTun) initFromFlags(name string) error {
 	}); e != nil {
 		return e
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return tun.initReader()
 }
 
 // openQueue opens a queue of the TUN device name, created if it does not

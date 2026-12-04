@@ -32,6 +32,14 @@ const (
 // hold a 64 KiB read.
 type ReceiveFunc func(c *mem.PoolCache, bufs []mem.Buf, eps []Endpoint) (n int, err error)
 
+// ReceiveHolds returns the most buffers that a ReceiveFunc called with n bufs
+// holds at once, for a mem.Plan: the packets it returns, each in a buffer the
+// size of its datagram, and besides them blocks of the pool's largest class,
+// which it reads into and may return packets in.
+func ReceiveHolds(n int) (packets, large int) {
+	return n, max(max(1, n/udpGROMaxDatagrams), min(n, nonGROReads))
+}
+
 // A Socket listens on a port for both IPv6 and IPv4 UDP traffic.
 //
 // A Socket interface may also be a PeekLookAtSocketFd or BindSocketToInterface,

@@ -276,24 +276,24 @@ func BenchmarkMake(b *testing.B) {
 	_ = sink
 }
 
-// A cache holds at most a quarter of its arena, so one goroutine's cache
-// cannot starve another's, as a cache asked for 64 of 64 blocks once did.
-func TestCacheCannotHoardArena(t *testing.T) {
+// A cache holds at most 2*batch free blocks, however many are freed into it.
+func TestCacheHoldsAtMostTwoBatches(t *testing.T) {
 	a := newArena(t, 64, 64)
-	c1, c2 := a.NewCache(64), a.NewCache(64)
-	b, ok := c1.Alloc()
-	if !ok {
-		t.Fatal("first cache: no block")
+	alloc, free := a.NewCache(8), a.NewCache(8)
+	var blocks []Block
+	for range 48 {
+		b, ok := alloc.Alloc()
+		if !ok {
+			t.Fatal("no block")
+		}
+		blocks = append(blocks, b)
 	}
-	c1.Free(b)
-	if c1.Held() > a.Blocks()/4 {
-		t.Fatalf("a cache holds %d of %d blocks", c1.Held(), a.Blocks())
+	for _, b := range blocks {
+		free.Free(b)
+		if free.Held() > 16 {
+			t.Fatalf("a cache of batch 8 holds %d blocks", free.Held())
+		}
 	}
-	b2, ok := c2.Alloc()
-	if !ok {
-		t.Fatal("second cache starved")
-	}
-	c2.Free(b2)
-	c1.Release()
-	c2.Release()
+	alloc.Release()
+	free.Release()
 }

@@ -6,7 +6,8 @@
 #
 # Environment: LANES (per program, default 1), DURATION (default 10), SIZE
 # (datagram bytes, default 1400), CPU_GEN/CPU_RELAY/CPU_SINK (CPU lists,
-# default 0/1/2). Each program runs with GOMAXPROCS=LANES.
+# default 0/1/2), RELAY_BIN (the relay's program, default BIN). Each program
+# runs with GOMAXPROCS=LANES.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -17,6 +18,7 @@ CPU_GEN=${CPU_GEN:-0}
 CPU_RELAY=${CPU_RELAY:-1}
 CPU_SINK=${CPU_SINK:-2}
 BIN=${BIN:-./relay}
+RELAY_BIN=${RELAY_BIN:-$BIN}
 OUT=$(mktemp -d)
 PIDS=()
 
@@ -47,9 +49,10 @@ ns b ip link set nyx-rbc up
 ns c ip link set nyx-rcb up
 
 start() { # namespace cpus mode args...
-	local n=$1 cpus=$2 mode=$3
+	local n=$1 cpus=$2 mode=$3 bin=$BIN
 	shift 3
-	ip netns exec "nyx-r$n" env GOMAXPROCS="$LANES" taskset -c "$cpus" "$BIN" -mode "$mode" -lanes "$LANES" "$@" >"$OUT/$mode.log" 2>&1 &
+	[ "$mode" = relay ] && bin=$RELAY_BIN
+	ip netns exec "nyx-r$n" env GOMAXPROCS="$LANES" taskset -c "$cpus" "$bin" -mode "$mode" -lanes "$LANES" "$@" >"$OUT/$mode.log" 2>&1 &
 	PIDS+=($!)
 }
 start c "$CPU_SINK" sink -port 52000
