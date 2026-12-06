@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/route"
 )
 
 type Event int
@@ -43,6 +44,11 @@ type Device interface {
 
 	// Name returns the current name of the Device.
 	Name() (string, error)
+
+	// Interface returns the system interface backing the device. The result
+	// is valid until the device is closed. Userspace-only devices return
+	// route.ErrNoInterface.
+	Interface() (*route.Interface, error)
 
 	// Events returns a channel of type Event, which is fed Device events.
 	Events() <-chan Event

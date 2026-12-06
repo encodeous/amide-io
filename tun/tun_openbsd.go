@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/route"
 )
 
 // Structure for iface mtu get/set ioctls
@@ -187,6 +188,10 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 	}
 
 	return tun, nil
+}
+
+func (tun *NativeTun) Interface() (*route.Interface, error) {
+	return nil, errors.ErrUnsupported
 }
 
 func (tun *NativeTun) Name() (string, error) {
