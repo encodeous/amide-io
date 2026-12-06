@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/route"
 	"github.com/encodeous/amide-io/tun"
 )
 
@@ -145,7 +146,11 @@ func (t *chTun) BatchSize() int {
 
 const DefaultMTU = 1420
 
-func (t *chTun) MTU() (int, error)        { return DefaultMTU, nil }
+func (t *chTun) MTU() (int, error) { return DefaultMTU, nil }
+func (t *chTun) Interface() (*route.Interface, error) {
+	return nil, route.ErrNoInterface
+}
+
 func (t *chTun) Name() (string, error)    { return "loopbackTun1", nil }
 func (t *chTun) Events() <-chan tun.Event { return t.c.events }
 func (t *chTun) Close() error {

@@ -18,7 +18,9 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/encodeous/amide-io/internal/routeimpl"
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/route"
 	"github.com/encodeous/amide-io/rwcancel"
 	"github.com/encodeous/amide-io/udp"
 	"golang.org/x/sys/unix"
@@ -45,9 +47,7 @@ type NativeTun struct {
 	closeOnce sync.Once
 	closed    atomic.Bool // set by Close, before the file is closed
 
-	nameOnce  sync.Once // guards calling initNameCache, which sets following fields
-	nameCache string    // name of interface
-	nameErr   error
+	iface *route.Interface
 
 	readOpMu sync.Mutex                    // readOpMu guards readBuff and the reader fields
 	readBuff [virtioNetHdrLen + 65535]byte // if vnetHdr every read() is prefixed by virtioNetHdr
@@ -322,36 +322,11 @@ func (tun *NativeTun) MTU() (int, error) {
 }
 
 func (tun *NativeTun) Name() (string, error) {
-	tun.nameOnce.Do(tun.initNameCache)
-	return tun.nameCache, tun.nameErr
+	return tun.iface.Name()
 }
 
-func (tun *NativeTun) initNameCache() {
-	tun.nameCache, tun.nameErr = tun.nameSlow()
-}
-
-func (tun *NativeTun) nameSlow() (string, error) {
-	sysconn, err := tun.tunFile.SyscallConn()
-	if err != nil {
-		return "", err
-	}
-	var ifr [ifReqSize]byte
-	var errno syscall.Errno
-	err = sysconn.Control(func(fd uintptr) {
-		_, _, errno = unix.Syscall(
-			unix.SYS_IOCTL,
-			fd,
-			uintptr(unix.TUNGETIFF),
-			uintptr(unsafe.Pointer(&ifr[0])),
-		)
-	})
-	if err != nil {
-		return "", fmt.Errorf("failed to get name of TUN device: %w", err)
-	}
-	if errno != 0 {
-		return "", fmt.Errorf("failed to get name of TUN device: %w", errno)
-	}
-	return unix.ByteSliceToString(ifr[:]), nil
+func (tun *NativeTun) Interface() (*route.Interface, error) {
+	return tun.iface, nil
 }
 
 // WriteHeadroom is the headroom Write needs in every buffer. Linux needs none:
@@ -717,6 +692,7 @@ func (tun *NativeTun) Close() error {
 		}
 		// wakes a read waiting in Go's poller; a blocking read keeps the
 		// descriptor open until it returns
+		routeimpl.ReleaseLinux((*routeimpl.Interface)(tun.iface))
 		err2 = tun.tunFile.Close()
 		if tun.hasReader {
 			// every read returns now: wait for them, as they poll cancelFd
@@ -864,7 +840,7 @@ func CreateMultiQueueTUN(name string, mtu, queues int) ([]Device, error) {
 			}
 			continue
 		}
-		d, err := newQueue(file, name)
+		d, err := newQueue(file, name, devs[0].(*NativeTun).index)
 		if err != nil {
 			file.Close()
 			return fail(err)
@@ -876,9 +852,10 @@ func CreateMultiQueueTUN(name string, mtu, queues int) ([]Device, error) {
 
 // newQueue returns a Device for another queue of the TUN device name, which
 // reports no events.
-func newQueue(file *os.File, name string) (Device, error) {
+func newQueue(file *os.File, name string, index int32) (Device, error) {
 	tun := &NativeTun{
 		tunFile:     file,
+		index:       index,
 		events:      make(chan Event),
 		errors:      make(chan error, 5),
 		tcpGROTable: newTCPGROTable(),
@@ -891,6 +868,11 @@ func newQueue(file *os.File, name string) (Device, error) {
 	if err := tun.initFromFlags(name); err != nil {
 		return nil, err
 	}
+	iface, err := routeimpl.BindLinux(int(index))
+	if err != nil {
+		return nil, err
+	}
+	tun.iface = (*route.Interface)(iface)
 	return tun, nil
 }
 
@@ -916,7 +898,7 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 		return nil, err
 	}
 
-	name, err := tun.Name()
+	name, err := routeimpl.LinuxTUNName(file)
 	if err != nil {
 		return fail(err)
 	}
@@ -931,6 +913,12 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 	if err != nil {
 		return fail(err)
 	}
+
+	iface, err := routeimpl.BindLinux(int(tun.index))
+	if err != nil {
+		return fail(err)
+	}
+	tun.iface = (*route.Interface)(iface)
 
 	tun.netlinkSock, err = createNetlinkSocket()
 	if err != nil {

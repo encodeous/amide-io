@@ -13,8 +13,13 @@ appliances, such as VPNs.
 udp      fast UDP sockets with segmentation and receive offloads (GSO/GRO)
 tun      cross-platform TUN devices
 mem      application-managed memory and allocator
-route    system routes and interface addresses (planned)
+route    system routes and interface addresses (Linux, macOS, Windows)
 ```
+
+On Linux, macOS, and Windows, `tun.Device.Interface()` returns the handle for
+reading and configuring the addresses and routes of a live TUN. Use the handle
+before closing the TUN. `route.Routes()` reads routes across interfaces and can
+be called before creating a TUN.
 
 ## Examples
 

@@ -16,7 +16,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/encodeous/amide-io/internal/routeimpl"
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/route"
 )
 
 const utunControlName = "com.apple.net.utun_control"
@@ -24,7 +26,7 @@ const utunControlName = "com.apple.net.utun_control"
 type NativeTun struct {
 	readMu      sync.Mutex      // guards readBuff
 	readBuff    [4 + 65535]byte // packets are read here, after the address family header
-	name        string
+	iface       *route.Interface
 	tunFile     *os.File
 	events      chan Event
 	errors      chan error
@@ -129,7 +131,9 @@ func CreateTUN(name string, mtu int) (Device, error) {
 	if err == nil && name == "utun" {
 		fname := os.Getenv("WG_TUN_NAME_FILE")
 		if fname != "" {
-			os.WriteFile(fname, []byte(tun.(*NativeTun).name+"\n"), 0o400)
+			if actual, err := tun.Name(); err == nil {
+				os.WriteFile(fname, []byte(actual+"\n"), 0o400)
+			}
 		}
 	}
 
@@ -139,6 +143,7 @@ func CreateTUN(name string, mtu int) (Device, error) {
 func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 	tun := &NativeTun{
 		tunFile: file,
+		iface:   (*route.Interface)(routeimpl.BindDarwin(file)),
 		events:  make(chan Event, 10),
 		errors:  make(chan error, 5),
 	}
@@ -181,20 +186,11 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 }
 
 func (tun *NativeTun) Name() (string, error) {
-	var err error
-	tun.operateOnFd(func(fd uintptr) {
-		tun.name, err = unix.GetsockoptString(
-			int(fd),
-			2, /* #define SYSPROTO_CONTROL 2 */
-			2, /* #define UTUN_OPT_IFNAME 2 */
-		)
-	})
+	return tun.iface.Name()
+}
 
-	if err != nil {
-		return "", fmt.Errorf("GetSockoptString: %w", err)
-	}
-
-	return tun.name, nil
+func (tun *NativeTun) Interface() (*route.Interface, error) {
+	return tun.iface, nil
 }
 
 func (tun *NativeTun) File() *os.File {
@@ -280,6 +276,10 @@ func (tun *NativeTun) Close() error {
 }
 
 func (tun *NativeTun) setMTU(n int) error {
+	name, err := tun.Name()
+	if err != nil {
+		return err
+	}
 	fd, err := socketCloexec(
 		unix.AF_INET,
 		unix.SOCK_DGRAM,
@@ -292,17 +292,21 @@ func (tun *NativeTun) setMTU(n int) error {
 	defer unix.Close(fd)
 
 	var ifr unix.IfreqMTU
-	copy(ifr.Name[:], tun.name)
+	copy(ifr.Name[:], name)
 	ifr.MTU = int32(n)
 	err = unix.IoctlSetIfreqMTU(fd, &ifr)
 	if err != nil {
-		return fmt.Errorf("failed to set MTU on %s: %w", tun.name, err)
+		return fmt.Errorf("failed to set MTU on %s: %w", name, err)
 	}
 
 	return nil
 }
 
 func (tun *NativeTun) MTU() (int, error) {
+	name, err := tun.Name()
+	if err != nil {
+		return 0, err
+	}
 	fd, err := socketCloexec(
 		unix.AF_INET,
 		unix.SOCK_DGRAM,
@@ -314,9 +318,9 @@ func (tun *NativeTun) MTU() (int, error) {
 
 	defer unix.Close(fd)
 
-	ifr, err := unix.IoctlGetIfreqMTU(fd, tun.name)
+	ifr, err := unix.IoctlGetIfreqMTU(fd, name)
 	if err != nil {
-		return 0, fmt.Errorf("failed to get MTU on %s: %w", tun.name, err)
+		return 0, fmt.Errorf("failed to get MTU on %s: %w", name, err)
 	}
 
 	return int(ifr.MTU), nil

@@ -17,7 +17,9 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wintun"
 
+	"github.com/encodeous/amide-io/internal/routeimpl"
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/route"
 )
 
 const (
@@ -35,7 +37,7 @@ type rateJuggler struct {
 
 type NativeTun struct {
 	wt        *wintun.Adapter
-	name      string
+	iface     *route.Interface
 	handle    windows.Handle
 	rate      rateJuggler
 	session   wintun.Session
@@ -73,6 +75,12 @@ func CreateTUNWithRequestedGUID(ifname string, requestedGUID *windows.GUID, mtu 
 		return nil, fmt.Errorf("Error creating interface: %w", err)
 	}
 
+	luid := wt.LUID()
+	if luid == 0 {
+		wt.Close()
+		return nil, fmt.Errorf("cannot get LUID of Wintun interface %q", ifname)
+	}
+
 	forcedMTU := 1420
 	if mtu > 0 {
 		forcedMTU = mtu
@@ -80,7 +88,7 @@ func CreateTUNWithRequestedGUID(ifname string, requestedGUID *windows.GUID, mtu 
 
 	tun := &NativeTun{
 		wt:        wt,
-		name:      ifname,
+		iface:     (*route.Interface)(routeimpl.BindWindows(luid)),
 		handle:    windows.InvalidHandle,
 		events:    make(chan Event, 10),
 		forcedMTU: forcedMTU,
@@ -97,7 +105,14 @@ func CreateTUNWithRequestedGUID(ifname string, requestedGUID *windows.GUID, mtu 
 }
 
 func (tun *NativeTun) Name() (string, error) {
-	return tun.name, nil
+	if tun.close.Load() {
+		return "", os.ErrClosed
+	}
+	return tun.iface.Name()
+}
+
+func (tun *NativeTun) Interface() (*route.Interface, error) {
+	return tun.iface, nil
 }
 
 func (tun *NativeTun) File() *os.File {

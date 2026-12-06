@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/route"
 )
 
 // DummyDevice is a Device with no network interface behind it, for running a
@@ -42,6 +43,10 @@ func (d *DummyDevice) Write(bufs []mem.Buf) (int, error) {
 	default:
 		return len(bufs), nil
 	}
+}
+
+func (d *DummyDevice) Interface() (*route.Interface, error) {
+	return nil, route.ErrNoInterface
 }
 
 func (d *DummyDevice) MTU() (int, error)     { return d.mtu, nil }
